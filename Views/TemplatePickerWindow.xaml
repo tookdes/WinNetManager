@@ -44,7 +44,7 @@
         <Border DockPanel.Dock="Top" Margin="0,0,0,12" Padding="10,8"
                 Background="{DynamicResource HeaderBgBrush}"
                 BorderBrush="{DynamicResource BorderLineBrush}"
-                BorderThickness="1" CornerRadius="3">
+                BorderThickness="1" CornerRadius="4">
             <TextBlock x:Name="TbkHint" FontSize="11" TextWrapping="Wrap" LineHeight="18"
                        Foreground="{DynamicResource SecondaryTextBrush}"/>
         </Border>

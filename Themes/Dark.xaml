@@ -33,4 +33,6 @@
     <SolidColorBrush x:Key="RiskDangerBgBrush" Color="#FF4A2020"/>
     <SolidColorBrush x:Key="RiskWarnBgBrush" Color="#FF4A3F1A"/>
     <SolidColorBrush x:Key="RiskInfoBgBrush" Color="#FF1A3040"/>
+    <SolidColorBrush x:Key="ToggleCheckedBgBrush" Color="#FF1B5E20"/>
+    <SolidColorBrush x:Key="InfoBrush" Color="#FF29B6F6"/>
 </ResourceDictionary>

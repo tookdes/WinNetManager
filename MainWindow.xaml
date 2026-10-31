@@ -16,7 +16,7 @@
                      VerticalScrollBarVisibility="Auto"
                      MaxHeight="100" Padding="6,4" BorderThickness="0"/>
         </Expander>
-        <StatusBar DockPanel.Dock="Bottom" Padding="4,3">
+        <StatusBar DockPanel.Dock="Bottom" Padding="6,4">
             <TextBlock x:Name="StatusText" Text="就绪" VerticalAlignment="Center"/>
             <StatusBarItem HorizontalAlignment="Right">
                 <StackPanel Orientation="Horizontal">
@@ -35,7 +35,7 @@
                 </StackPanel>
             </StatusBarItem>
         </StatusBar>
-        <TabControl x:Name="TabControl" Margin="6">
+        <TabControl x:Name="TabControl" Margin="8">
             <TabItem Header="网络配置文件">
                 <views:NetworkProfileTab x:Name="ProfileTab" />
             </TabItem>

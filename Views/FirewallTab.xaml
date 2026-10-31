@@ -59,7 +59,11 @@
             </DataGrid>
             <Border x:Name="EmptyState" Background="{DynamicResource EmptyStateBgBrush}" Visibility="Collapsed">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,50">
-                    <TextBlock Text="&#x1F6E1;" FontSize="48" HorizontalAlignment="Center" Foreground="{DynamicResource EmptyIconBrush}" FontFamily="Segoe UI Emoji"/>
+                    <Border Width="48" Height="48" CornerRadius="24" Background="{DynamicResource HeaderBgBrush}"
+                        HorizontalAlignment="Center" Margin="0,0,0,12">
+                    <Path Data="M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1M12,3.18L19,6.3V11C19,15.54 16.02,19.78 12,20.92C7.98,19.78 5,15.54 5,11V6.3L12,3.18M12,6A2,2 0 0,0 10,8A2,2 0 0,0 12,10A2,2 0 0,0 14,8A2,2 0 0,0 12,6M12,11C9.67,11 7.75,12.31 7.14,14.13C8.42,15.42 10.12,16.27 12,16.45C13.88,16.27 15.58,15.42 16.86,14.13C16.25,12.31 14.33,11 12,11Z" Fill="{DynamicResource MutedTextBrush}"
+                          Stretch="Uniform" Width="22" Height="22" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
                     <TextBlock Text="暂无防火墙规则" FontSize="16" Foreground="{DynamicResource EmptyTitleBrush}" HorizontalAlignment="Center" Margin="0,12,0,4" FontWeight="SemiBold"/>
                     <TextBlock Text="默认只显示本工具创建的规则。取消「仅本工具创建」可加载全部入站规则。" FontSize="12" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460"/>
                     <Button Content="新建" Padding="16,4" Margin="0,16,0,0" HorizontalAlignment="Center" Click="BtnNew_Click"/>

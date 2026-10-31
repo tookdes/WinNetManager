@@ -22,7 +22,7 @@
         <Border DockPanel.Dock="Top" Margin="0,0,0,8" Padding="10,8"
                 Background="{DynamicResource PanelBgBrush}"
                 BorderBrush="{DynamicResource BorderLineBrush}"
-                BorderThickness="1" CornerRadius="3">
+                BorderThickness="1" CornerRadius="4">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -30,11 +30,11 @@
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <ToggleButton x:Name="TglGlobal" Content="启用自动化" Padding="14,5"
+                    <ToggleButton x:Name="TglGlobal" Content="启用自动化" Padding="14,6"
                                   FontWeight="SemiBold" MinWidth="96"
                                   Checked="TglGlobal_Checked" Unchecked="TglGlobal_Unchecked"
                                   ToolTip="全局总开关（默认关闭）。开启后才会按规则定时评估与执行动作"/>
-                    <Border Margin="10,0,0,0" Padding="10,4" CornerRadius="3"
+                    <Border Margin="10,0,0,0" Padding="10,4" CornerRadius="4"
                             Background="{DynamicResource HeaderBgBrush}"
                             VerticalAlignment="Center">
                         <TextBlock x:Name="TbkEngineState" Text="引擎未运行" FontSize="12"
@@ -165,8 +165,11 @@
                     </DataGrid>
                     <Border x:Name="EmptyState" Background="{DynamicResource EmptyStateBgBrush}" Visibility="Collapsed">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24,20">
-                            <TextBlock Text="&#x1F916;" FontSize="36" HorizontalAlignment="Center"
-                                       Foreground="{DynamicResource EmptyIconBrush}" FontFamily="Segoe UI Emoji"/>
+                            <Border Width="48" Height="48" CornerRadius="24" Background="{DynamicResource HeaderBgBrush}"
+                        HorizontalAlignment="Center" Margin="0,0,0,12">
+                    <Path Data="M12,2A2,2 0 0,1 14,4C14,4.74 13.6,5.39 13,5.73V7H14A7,7 0 0,1 21,14H22A1,1 0 0,1 23,15V18A1,1 0 0,1 22,19H21V20A2,2 0 0,1 19,22H5A2,2 0 0,1 3,20V19H2A1,1 0 0,1 1,18V15A1,1 0 0,1 2,14H3A7,7 0 0,1 10,7H11V5.73C10.4,5.39 10,4.74 10,4A2,2 0 0,1 12,2M7.5,13A2.5,2.5 0 0,0 5,15.5A2.5,2.5 0 0,0 7.5,18A2.5,2.5 0 0,0 10,15.5A2.5,2.5 0 0,0 7.5,13M16.5,13A2.5,2.5 0 0,0 14,15.5A2.5,2.5 0 0,0 16.5,18A2.5,2.5 0 0,0 19,15.5A2.5,2.5 0 0,0 16.5,13Z" Fill="{DynamicResource MutedTextBrush}"
+                          Stretch="Uniform" Width="22" Height="22" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
                             <TextBlock Text="还没有自动化规则" FontSize="15" FontWeight="SemiBold"
                                        HorizontalAlignment="Center" Margin="0,10,0,6"
                                        Foreground="{DynamicResource EmptyTitleBrush}"/>
@@ -185,7 +188,7 @@
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
                     <TextBlock Style="{StaticResource SectionLabel}" Text="运行日志"/>
                     <Button DockPanel.Dock="Right" HorizontalAlignment="Right" Content="清空"
-                            Padding="10,3" MinWidth="64" Click="BtnClearLog_Click"
+                            Padding="10,4" MinWidth="64" Click="BtnClearLog_Click"
                             ToolTip="完整审计日志（JSONL）在 %LocalAppData%\WinNetManager\audit"/>
                 </DockPanel>
                 <ListBox x:Name="LogList" Background="{DynamicResource PanelBgBrush}"

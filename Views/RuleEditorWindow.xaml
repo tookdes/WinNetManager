@@ -104,27 +104,27 @@
                         </Grid.RowDefinitions>
 
                         <TextBlock Style="{StaticResource EditorLabel}" Text="间隔（分）"/>
-                        <TextBox x:Name="TxtInterval" Grid.Column="1" Padding="6,3" ToolTip="每隔多久评估一次"/>
+                        <TextBox x:Name="TxtInterval" Grid.Column="1" Padding="6,4" ToolTip="每隔多久评估一次"/>
                         <TextBlock Grid.Column="3" Style="{StaticResource EditorLabel}" Text="连续次数"/>
-                        <TextBox x:Name="TxtConsecutive" Grid.Column="4" Padding="6,3"/>
+                        <TextBox x:Name="TxtConsecutive" Grid.Column="4" Padding="6,4"/>
                         <TextBlock Grid.Column="6" Style="{StaticResource EditorLabel}" Text="持续（秒）"/>
-                        <TextBox x:Name="TxtSustain" Grid.Column="7" Padding="6,3"/>
+                        <TextBox x:Name="TxtSustain" Grid.Column="7" Padding="6,4"/>
 
                         <TextBlock Grid.Row="2" Style="{StaticResource EditorLabel}" Text="滑窗大小"/>
-                        <TextBox x:Name="TxtWindowSize" Grid.Row="2" Grid.Column="1" Padding="6,3"
+                        <TextBox x:Name="TxtWindowSize" Grid.Row="2" Grid.Column="1" Padding="6,4"
                                  ToolTip="0=不使用滑窗；例如 5 表示最近 5 次评估"/>
                         <TextBlock Grid.Row="2" Grid.Column="3" Style="{StaticResource EditorLabel}" Text="滑窗至少"/>
-                        <TextBox x:Name="TxtWindowMin" Grid.Row="2" Grid.Column="4" Padding="6,3"/>
+                        <TextBox x:Name="TxtWindowMin" Grid.Row="2" Grid.Column="4" Padding="6,4"/>
                         <TextBlock Grid.Row="2" Grid.Column="6" Style="{StaticResource EditorLabel}" Text="冷却（秒）"/>
-                        <TextBox x:Name="TxtCooldown" Grid.Row="2" Grid.Column="7" Padding="6,3"/>
+                        <TextBox x:Name="TxtCooldown" Grid.Row="2" Grid.Column="7" Padding="6,4"/>
 
                         <TextBlock Grid.Row="4" Style="{StaticResource EditorLabel}" Text="动作前延迟"/>
-                        <TextBox x:Name="TxtPreDelay" Grid.Row="4" Grid.Column="1" Padding="6,3"
+                        <TextBox x:Name="TxtPreDelay" Grid.Row="4" Grid.Column="1" Padding="6,4"
                                  ToolTip="触发后等待多久再执行动作"/>
                         <TextBlock Grid.Row="4" Grid.Column="3" Style="{StaticResource EditorLabel}" Text="预算/小时"/>
-                        <TextBox x:Name="TxtBudgetHour" Grid.Row="4" Grid.Column="4" Padding="6,3"/>
+                        <TextBox x:Name="TxtBudgetHour" Grid.Row="4" Grid.Column="4" Padding="6,4"/>
                         <TextBlock Grid.Row="4" Grid.Column="6" Style="{StaticResource EditorLabel}" Text="预算/天"/>
-                        <TextBox x:Name="TxtBudgetDay" Grid.Row="4" Grid.Column="7" Padding="6,3"/>
+                        <TextBox x:Name="TxtBudgetDay" Grid.Row="4" Grid.Column="7" Padding="6,4"/>
                     </Grid>
                 </StackPanel>
             </Border>
@@ -232,7 +232,7 @@
                                                 <ColumnDefinition Width="80"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="目标"/>
-                                            <TextBox Grid.Column="1" Text="{Binding Targets, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"
+                                            <TextBox Grid.Column="1" Text="{Binding Targets, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"
                                                      ToolTip="多个目标用逗号分隔"/>
                                             <TextBlock Grid.Column="3" Style="{StaticResource EditorLabel}" Text="模式"/>
                                             <ComboBox Grid.Column="4" SelectedValuePath="Tag" SelectedValue="{Binding Mode}">
@@ -240,7 +240,7 @@
                                                 <ComboBoxItem Content="任一" Tag="Any"/>
                                             </ComboBox>
                                             <TextBlock Grid.Column="6" Style="{StaticResource EditorLabel}" Text="超时 ms"/>
-                                            <TextBox Grid.Column="7" Text="{Binding TimeoutMs, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="7" Text="{Binding TimeoutMs, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                         </Grid>
 
                                         <Grid Margin="0,8,0,0">
@@ -278,7 +278,7 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="名称"/>
-                                            <TextBox Grid.Column="1" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="1" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                         </Grid>
 
                                         <Grid Margin="0,8,0,0">
@@ -298,9 +298,9 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="新名称"/>
-                                            <TextBox Grid.Column="1" Text="{Binding NewerName, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="1" Text="{Binding NewerName, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                             <TextBlock Grid.Column="3" Style="{StaticResource EditorLabel}" Text="旧名称"/>
-                                            <TextBox Grid.Column="4" Text="{Binding OlderName, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="4" Text="{Binding OlderName, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                         </Grid>
                                     </StackPanel>
                                 </Border>
@@ -431,7 +431,7 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                            <TextBox Grid.Column="7" Text="{Binding TimeoutSeconds, UpdateSourceTrigger=PropertyChanged}" Padding="6,3">
+                                            <TextBox Grid.Column="7" Text="{Binding TimeoutSeconds, UpdateSourceTrigger=PropertyChanged}" Padding="6,4">
                                                 <TextBox.Style>
                                                     <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
                                                         <Setter Property="Visibility" Value="Collapsed"/>
@@ -469,7 +469,7 @@
                                                 <ColumnDefinition Width="90"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="URL"/>
-                                            <TextBox Grid.Column="1" Text="{Binding Url, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="1" Text="{Binding Url, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                             <TextBlock Grid.Column="3" Style="{StaticResource EditorLabel}" Text="方法"/>
                                             <ComboBox Grid.Column="4" SelectedValuePath="Tag" SelectedValue="{Binding Method}">
                                                 <ComboBoxItem Content="GET" Tag="GET"/>
@@ -501,15 +501,15 @@
                                                     <ColumnDefinition Width="70"/>
                                                 </Grid.ColumnDefinitions>
                                                 <TextBlock Style="{StaticResource EditorLabel}" Text="SOCKS5"/>
-                                                <TextBox Grid.Column="1" Text="{Binding SocksProxy, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"
+                                                <TextBox Grid.Column="1" Text="{Binding SocksProxy, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"
                                                          ToolTip="host:port 或 user:pass@host:port"/>
                                                 <TextBlock Grid.Column="3" Style="{StaticResource EditorLabel}" Text="域名"/>
-                                                <TextBox Grid.Column="4" Text="{Binding ResolveHost, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"
+                                                <TextBox Grid.Column="4" Text="{Binding ResolveHost, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"
                                                          ToolTip="--resolve 域名"/>
                                                 <TextBlock Grid.Column="6" Style="{StaticResource EditorLabel}" Text="固定 IP"/>
-                                                <TextBox Grid.Column="7" Text="{Binding ResolveIp, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                                <TextBox Grid.Column="7" Text="{Binding ResolveIp, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                                 <TextBlock Grid.Column="9" Style="{StaticResource EditorLabel}" Text="状态码"/>
-                                                <TextBox Grid.Column="10" Text="{Binding ExpectedStatus, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"
+                                                <TextBox Grid.Column="10" Text="{Binding ExpectedStatus, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"
                                                          ToolTip="期望 HTTP 状态码，可空"/>
                                             </Grid>
                                         </Grid>
@@ -529,7 +529,7 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="超时 ms"/>
-                                            <TextBox Grid.Column="1" Text="{Binding TimeoutMs, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="1" Text="{Binding TimeoutMs, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                         </Grid>
 
                                         <Grid Margin="0,8,0,0">
@@ -551,9 +551,9 @@
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="标题"/>
-                                            <TextBox Grid.Column="1" Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="1" Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                             <TextBlock Grid.Column="3" Style="{StaticResource EditorLabel}" Text="内容"/>
-                                            <TextBox Grid.Column="4" Text="{Binding Message, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="4" Text="{Binding Message, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                             <CheckBox Grid.Column="6" Content="弹窗" IsChecked="{Binding Popup}" VerticalAlignment="Center"/>
                                         </Grid>
 
@@ -572,7 +572,7 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="秒数"/>
-                                            <TextBox Grid.Column="1" Text="{Binding Seconds, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="1" Text="{Binding Seconds, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                         </Grid>
 
                                         <Grid Margin="0,8,0,0">
@@ -593,7 +593,7 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="名称"/>
-                                            <TextBox Grid.Column="1" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="1" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                             <TextBlock Grid.Column="3" Text="新名称">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock" BasedOn="{StaticResource EditorLabel}">
@@ -606,7 +606,7 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                            <TextBox Grid.Column="4" Text="{Binding ToName, UpdateSourceTrigger=PropertyChanged}" Padding="6,3">
+                                            <TextBox Grid.Column="4" Text="{Binding ToName, UpdateSourceTrigger=PropertyChanged}" Padding="6,4">
                                                 <TextBox.Style>
                                                     <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
                                                         <Setter Property="Visibility" Value="Collapsed"/>
@@ -637,9 +637,9 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="保留名"/>
-                                            <TextBox Grid.Column="1" Text="{Binding KeepName, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="1" Text="{Binding KeepName, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                             <TextBlock Grid.Column="3" Style="{StaticResource EditorLabel}" Text="重复名"/>
-                                            <TextBox Grid.Column="4" Text="{Binding DuplicateName, UpdateSourceTrigger=PropertyChanged}" Padding="6,3"/>
+                                            <TextBox Grid.Column="4" Text="{Binding DuplicateName, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
                                         </Grid>
                                     </StackPanel>
                                 </Border>

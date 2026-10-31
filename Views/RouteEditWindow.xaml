@@ -7,7 +7,7 @@
         ShowInTaskbar="False"
         Icon="../netfol.ico"
         Background="{DynamicResource WindowBgBrush}">
-    <Grid Margin="15">
+    <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -28,14 +28,14 @@
         </Grid.ColumnDefinitions>
 
         <Label Grid.Row="0" Grid.Column="0" Content="地址族：" VerticalAlignment="Center" />
-        <ComboBox Grid.Row="0" Grid.Column="1" x:Name="CmbAddressFamily" Margin="5"
+        <ComboBox Grid.Row="0" Grid.Column="1" x:Name="CmbAddressFamily" Margin="6"
                   SelectionChanged="CmbAddressFamily_SelectionChanged">
             <ComboBoxItem Content="IPv4" Tag="IPv4" />
             <ComboBoxItem Content="IPv6" Tag="IPv6" />
         </ComboBox>
 
         <Label Grid.Row="1" Grid.Column="0" Content="目标前缀：" VerticalAlignment="Center" />
-        <Grid Grid.Row="1" Grid.Column="1" Margin="5">
+        <Grid Grid.Row="1" Grid.Column="1" Margin="6">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -50,11 +50,11 @@
         </Grid>
 
         <TextBlock Grid.Row="2" Grid.Column="1" x:Name="TbkPrefixInfo"
-                   FontSize="11" Margin="5,0,5,4" TextWrapping="Wrap"
+                   FontSize="11" Margin="6,0,6,4" TextWrapping="Wrap"
                    Foreground="{DynamicResource SuccessTextBrush}" />
 
         <Label Grid.Row="3" Grid.Column="0" Content="下一跳：" VerticalAlignment="Top" Margin="0,5,0,0" />
-        <StackPanel Grid.Row="3" Grid.Column="1" Margin="5">
+        <StackPanel Grid.Row="3" Grid.Column="1" Margin="6">
             <TextBox x:Name="TxtNextHop"
                      ToolTip="IPv4 示例：192.168.1.1&#x0a;IPv6 示例：fe80::1 或 ::" />
             <CheckBox x:Name="ChkDynamicGateway" Margin="0,7,0,0"
@@ -69,12 +69,12 @@
         </StackPanel>
 
         <Label Grid.Row="4" Grid.Column="0" Content="接口别名：" VerticalAlignment="Center" />
-        <ComboBox Grid.Row="4" Grid.Column="1" x:Name="CmbInterface" Margin="5"
+        <ComboBox Grid.Row="4" Grid.Column="1" x:Name="CmbInterface" Margin="6"
                   IsEditable="True"
                   ToolTip="从列表中选择或手动输入接口名称" />
 
         <Label Grid.Row="5" Grid.Column="0" Content="度量值：" VerticalAlignment="Center" />
-        <TextBox Grid.Row="5" Grid.Column="1" x:Name="TxtMetric" Margin="5" Text="1" />
+        <TextBox Grid.Row="5" Grid.Column="1" x:Name="TxtMetric" Margin="6" Text="1" />
 
         <TextBlock Grid.Row="6" Grid.Column="0" Grid.ColumnSpan="2"
                    Text="提示：IPv4 默认路由使用 0.0.0.0/0，IPv6 默认路由使用 ::/0"
@@ -87,7 +87,7 @@
                 Content="不知道掩码？使用范围计算器" Padding="8,2" FontSize="11" Margin="5,2"
                 HorizontalAlignment="Left" Click="BtnToggleCalc_Click" />
 
-        <Grid Grid.Row="9" Grid.Column="0" Grid.ColumnSpan="2" x:Name="GridCalc" Visibility="Collapsed" Margin="5">
+        <Grid Grid.Row="9" Grid.Column="0" Grid.ColumnSpan="2" x:Name="GridCalc" Visibility="Collapsed" Margin="6">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -106,8 +106,8 @@
 
         <StackPanel Grid.Row="11" Grid.Column="0" Grid.ColumnSpan="2"
                     Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="BtnSave" Content="保存" Width="80" Margin="5" IsDefault="True" Click="BtnSave_Click" />
-            <Button Content="取消" Width="80" Margin="5" IsCancel="True" />
+            <Button x:Name="BtnSave" Content="保存" Width="80" Margin="6" IsDefault="True" Click="BtnSave_Click" />
+            <Button Content="取消" Width="80" Margin="6" IsCancel="True" />
         </StackPanel>
     </Grid>
 </Window>

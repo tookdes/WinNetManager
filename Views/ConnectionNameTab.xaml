@@ -34,7 +34,11 @@
             </DataGrid>
             <Border x:Name="EmptyState" Background="{DynamicResource EmptyStateBgBrush}" Visibility="Collapsed">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,50">
-                    <TextBlock Text="&#x1F4E1;" FontSize="48" HorizontalAlignment="Center" Foreground="{DynamicResource EmptyIconBrush}" FontFamily="Segoe UI Emoji"/>
+                    <Border Width="48" Height="48" CornerRadius="24" Background="{DynamicResource HeaderBgBrush}"
+                        HorizontalAlignment="Center" Margin="0,0,0,12">
+                    <Path Data="M4,1C2.89,1 2,1.89 2,3V7C2,8.11 2.89,9 4,9H7V11H1V13H7V15H4C2.89,15 2,15.89 2,17V21C2,22.11 2.89,23 4,23H8C9.11,23 10,22.11 10,21V17C10,15.89 9.11,15 8,15H7V13H17V15H16C14.89,15 14,15.89 14,17V21C14,22.11 14.89,23 16,23H20C21.11,23 22,22.11 22,21V17C22,15.89 21.11,15 20,15H17V13H23V11H17V9H20C21.11,9 22,8.11 22,7V3C22,1.89 21.11,1 20,1H16C14.89,1 14,1.89 14,3V7C14,8.11 14.89,9 16,9H17V11H7V9H8C9.11,9 10,8.11 10,7V3C10,1.89 9.11,1 8,1H4M4,3H8V7H4V3M16,3H20V7H16V3M4,17H8V21H4V17M16,17H20V21H16V17Z" Fill="{DynamicResource MutedTextBrush}"
+                          Stretch="Uniform" Width="22" Height="22" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
                     <TextBlock Text="暂无连接名称" FontSize="16" Foreground="{DynamicResource EmptyTitleBrush}" HorizontalAlignment="Center" Margin="0,12,0,4" FontWeight="SemiBold"/>
                     <TextBlock Text="未检测到网络适配器连接名称。请检查设备管理器中的网络适配器状态。" FontSize="12" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420"/>
                     <Button Content="刷新" Padding="16,4" Margin="0,16,0,0" HorizontalAlignment="Center" Click="BtnRefresh_Click"/>

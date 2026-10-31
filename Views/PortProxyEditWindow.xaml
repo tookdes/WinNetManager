@@ -7,7 +7,7 @@
         ShowInTaskbar="False"
         Icon="../netfol.ico"
         Background="{DynamicResource WindowBgBrush}">
-    <Grid Margin="15">
+    <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -24,7 +24,7 @@
         </Grid.ColumnDefinitions>
 
         <Label Grid.Row="0" Grid.Column="0" Content="方向：" VerticalAlignment="Center" />
-        <ComboBox Grid.Row="0" Grid.Column="1" x:Name="CmbDirection" Margin="5">
+        <ComboBox Grid.Row="0" Grid.Column="1" x:Name="CmbDirection" Margin="6">
             <ComboBoxItem Content="IPv4 → IPv4" Tag="v4tov4" />
             <ComboBoxItem Content="IPv4 → IPv6" Tag="v4tov6" />
             <ComboBoxItem Content="IPv6 → IPv4" Tag="v6tov4" />
@@ -32,23 +32,23 @@
         </ComboBox>
 
         <Label Grid.Row="1" Grid.Column="0" Content="监听地址：" VerticalAlignment="Center" />
-        <TextBox Grid.Row="1" Grid.Column="1" x:Name="TxtListenAddress" Margin="5"
+        <TextBox Grid.Row="1" Grid.Column="1" x:Name="TxtListenAddress" Margin="6"
                  ToolTip="监听地址，例如 0.0.0.0、127.0.0.1 或 ::" />
 
         <Label Grid.Row="2" Grid.Column="0" Content="监听端口：" VerticalAlignment="Center" />
-        <TextBox Grid.Row="2" Grid.Column="1" x:Name="TxtListenPort" Margin="5"
+        <TextBox Grid.Row="2" Grid.Column="1" x:Name="TxtListenPort" Margin="6"
                  ToolTip="1 - 65535" />
 
         <Label Grid.Row="3" Grid.Column="0" Content="目标地址：" VerticalAlignment="Center" />
-        <TextBox Grid.Row="3" Grid.Column="1" x:Name="TxtConnectAddress" Margin="5"
+        <TextBox Grid.Row="3" Grid.Column="1" x:Name="TxtConnectAddress" Margin="6"
                  ToolTip="目标地址，例如 192.168.1.100 或 ::1" />
 
         <Label Grid.Row="4" Grid.Column="0" Content="目标端口：" VerticalAlignment="Center" />
-        <TextBox Grid.Row="4" Grid.Column="1" x:Name="TxtConnectPort" Margin="5"
+        <TextBox Grid.Row="4" Grid.Column="1" x:Name="TxtConnectPort" Margin="6"
                  ToolTip="1 - 65535" />
 
         <Label Grid.Row="5" Grid.Column="0" Content="协议：" VerticalAlignment="Center" />
-        <TextBox Grid.Row="5" Grid.Column="1" x:Name="TxtProtocol" Margin="5" Text="tcp"
+        <TextBox Grid.Row="5" Grid.Column="1" x:Name="TxtProtocol" Margin="6" Text="tcp"
                  IsReadOnly="True" Background="{DynamicResource ReadOnlyBgBrush}" Foreground="{DynamicResource SecondaryTextBrush}"
                  ToolTip="netsh portproxy 仅支持 TCP 协议" />
 
@@ -59,8 +59,8 @@
 
         <StackPanel Grid.Row="7" Grid.Column="0" Grid.ColumnSpan="2"
                     Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="BtnSave" Content="保存" Width="80" Margin="5" IsDefault="True" Click="BtnSave_Click" />
-            <Button Content="取消" Width="80" Margin="5" IsCancel="True" />
+            <Button x:Name="BtnSave" Content="保存" Width="80" Margin="6" IsDefault="True" Click="BtnSave_Click" />
+            <Button Content="取消" Width="80" Margin="6" IsCancel="True" />
         </StackPanel>
     </Grid>
 </Window>

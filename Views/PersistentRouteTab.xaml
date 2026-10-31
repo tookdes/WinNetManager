@@ -129,7 +129,11 @@
             </DataGrid>
             <Border x:Name="EmptyState" Background="{DynamicResource EmptyStateBgBrush}" Visibility="Collapsed">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,40">
-                    <TextBlock Text="&#x1F6E3;" FontSize="48" HorizontalAlignment="Center" Foreground="{DynamicResource EmptyIconBrush}" FontFamily="Segoe UI Emoji"/>
+                    <Border Width="48" Height="48" CornerRadius="24" Background="{DynamicResource HeaderBgBrush}"
+                        HorizontalAlignment="Center" Margin="0,0,0,12">
+                    <Path Data="M19,3A2,2 0 0,1 21,5A2,2 0 0,1 19,7C18.25,7 17.58,6.59 17.21,6H11A4,4 0 0,0 7,10A4,4 0 0,0 11,14H13A6,6 0 0,1 19,20A2,2 0 0,1 21,22A2,2 0 0,1 19,24A2,2 0 0,1 17,22C17,21.25 17.41,20.58 18,20.21A4,4 0 0,0 14,16H11A6,6 0 0,1 5,10A6,6 0 0,1 11,4H17.21C17.58,3.41 18.25,3 19,3Z" Fill="{DynamicResource MutedTextBrush}"
+                          Stretch="Uniform" Width="22" Height="22" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
                     <TextBlock Text="暂无持久路由" FontSize="16" Foreground="{DynamicResource EmptyTitleBrush}" HorizontalAlignment="Center" Margin="0,12,0,4" FontWeight="SemiBold"/>
                     <TextBlock Text="当前没有配置任何持久路由。点击「新建」添加一条，重启后仍然生效。" FontSize="12" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420"/>
                     <Button Content="新建" Padding="16,4" Margin="0,16,0,0" HorizontalAlignment="Center" Click="BtnNew_Click"/>
@@ -146,7 +150,7 @@
                     <TextBlock Text="源地址" VerticalAlignment="Center" Margin="8,0,4,0" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}"/>
                     <TextBox x:Name="TxtTestSource" Width="140" Padding="4,2"
                              ToolTip="可选。填网卡 B 的 IP（如 192.168.189.3）可验证回源第一跳"/>
-                    <Button Content="测试路由" Padding="10,3" Margin="6,0,0,0" Click="BtnRouteTest_Click"/>
+                    <Button Content="测试路由" Padding="10,4" Margin="6,0,0,0" Click="BtnRouteTest_Click"/>
                 </StackPanel>
                 <TextBox x:Name="TxtTestResult" IsReadOnly="True"
                          Background="{DynamicResource ResultBoxBgBrush}" FontFamily="Consolas" FontSize="12"

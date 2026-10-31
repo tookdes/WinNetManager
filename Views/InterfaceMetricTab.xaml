@@ -155,8 +155,11 @@
 
             <Border x:Name="EmptyState" Grid.RowSpan="3" Background="{DynamicResource EmptyStateBgBrush}" Visibility="Collapsed" Panel.ZIndex="10">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,50">
-                    <TextBlock Text="&#x1F4CA;" FontSize="48" HorizontalAlignment="Center"
-                               Foreground="{DynamicResource EmptyIconBrush}" FontFamily="Segoe UI Emoji"/>
+                    <Border Width="48" Height="48" CornerRadius="24" Background="{DynamicResource HeaderBgBrush}"
+                        HorizontalAlignment="Center" Margin="0,0,0,12">
+                    <Path Data="M22,21H2V3H4V19H6V10H10V19H12V6H16V19H18V14H22V21Z" Fill="{DynamicResource MutedTextBrush}"
+                          Stretch="Uniform" Width="22" Height="22" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
                     <TextBlock Text="暂无网卡跃点信息" FontSize="16" Foreground="{DynamicResource EmptyTitleBrush}"
                                HorizontalAlignment="Center" Margin="0,12,0,4" FontWeight="SemiBold"/>
                     <TextBlock Text="未检测到活动的网络接口，请检查网卡状态。" FontSize="12" Foreground="{DynamicResource MutedTextBrush}"
