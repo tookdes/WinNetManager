@@ -47,11 +47,29 @@ public class DhcpManager
                 IPv6Address = string.Join(", ", ipv6Addrs),
                 Gateway = string.Join(", ", gateways),
                 PrefixLength = prefix,
-                DhcpEnabled = props.GetIPv4Properties()?.IsDhcpEnabled == true,
+                DhcpEnabled = GetDhcpEnabled(ni, props),
             });
         }
 
         return adapters;
+    }
+
+    internal static bool GetDhcpEnabled(NetworkInterface ni, IPInterfaceProperties props)
+    {
+        try
+        {
+            if (!ni.Supports(NetworkInterfaceComponent.IPv4))
+                return false;
+            return props.GetIPv4Properties()?.IsDhcpEnabled == true;
+        }
+        catch (NetworkInformationException)
+        {
+            return false;
+        }
+        catch (PlatformNotSupportedException)
+        {
+            return false;
+        }
     }
 
     private static string FormatMac(string raw)

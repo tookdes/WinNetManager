@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Xml;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace WinNetManager.Services;
 
@@ -23,13 +24,38 @@ public static class ProcessRunner
 
     private static Encoding GetNativeConsoleEncoding()
     {
+        int? configuredCodePage = null;
         try
         {
-            uint codePage = GetOEMCP();
-            if (codePage != 0)
-                return Encoding.GetEncoding((int)codePage);
+            using var key = Registry.CurrentUser.OpenSubKey(@"Console");
+            object? raw = key?.GetValue("CodePage");
+            if (raw is int i && i > 0)
+                configuredCodePage = i;
+            else if (raw != null && int.TryParse(raw.ToString(), out int parsed) && parsed > 0)
+                configuredCodePage = parsed;
         }
         catch { }
+
+        int oemCodePage = 0;
+        try { oemCodePage = checked((int)GetOEMCP()); }
+        catch { }
+
+        return ResolveNativeConsoleEncoding(configuredCodePage, oemCodePage);
+    }
+
+    internal static Encoding ResolveNativeConsoleEncoding(int? configuredCodePage, int oemCodePage)
+    {
+        if (configuredCodePage is > 0)
+        {
+            try { return Encoding.GetEncoding(configuredCodePage.Value); }
+            catch { }
+        }
+
+        if (oemCodePage > 0)
+        {
+            try { return Encoding.GetEncoding(oemCodePage); }
+            catch { }
+        }
 
         try { return Console.OutputEncoding; }
         catch { return Encoding.UTF8; }
@@ -89,9 +115,10 @@ public static class ProcessRunner
     }
 
     /// <summary>
-    /// Runs a native Windows console tool using the OS OEM code page reported by GetOEMCP().
-    /// This matches the actual code page used by legacy tools such as ipconfig/netsh/route,
-    /// even when Windows display language differs from the system locale.
+    /// Runs a native Windows console tool using the effective console code page.
+    /// HKCU\Console\CodePage takes precedence because Windows console tools can be
+    /// configured to emit UTF-8 even when GetOEMCP() still reports a legacy OEM page.
+    /// Falls back to GetOEMCP(), then Console.OutputEncoding.
     /// </summary>
     public static string RunNative(string fileName, string arguments, out string error, int timeoutMs = 30000, CancellationToken cancellationToken = default)
         => RunNative(fileName, arguments, out error, out _, timeoutMs, cancellationToken);
@@ -265,7 +292,7 @@ public static class ProcessRunner
     /// Extracts S[@S='Error'] nodes and decodes _x000D_x000A_ sequences.
     /// Falls back to regex extraction if XML parsing fails.
     /// </summary>
-    private static string CleanCliXml(string raw)
+    internal static string CleanCliXml(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
 
@@ -280,7 +307,7 @@ public static class ProcessRunner
         {
             var sb = new StringBuilder();
             foreach (Match m in matches)
-                sb.AppendLine(WebUtility.HtmlDecode(DecodeCliXmlChars(m.Groups[1].Value)));
+                sb.AppendLine(DecodeCliXmlChars(WebUtility.HtmlDecode(m.Groups[1].Value)));
             return sb.ToString().Trim();
         }
 
