@@ -6,7 +6,7 @@ namespace WinNetManager.Core;
 /// <summary>敏感信息脱敏：URL 查询参数、认证头、代理密码等。审计与导出前调用。</summary>
 public static partial class Redactor
 {
-    [GeneratedRegex(@"(?i)(token|key|secret|password|passwd|authorization|access_token|apikey|api_key|sig)=([^&\s#]+)")]
+    [GeneratedRegex(@"(?i)(?<![A-Za-z0-9_])(token|key|secret|password|passwd|authorization|access_token|apikey|api_key|sig)=([^&\s#]+)")]
     private static partial Regex SensitiveQueryRegex();
 
     [GeneratedRegex(@"(?i)(socks5h?://|https?://|socks5://)[^@/\s]+@")]
