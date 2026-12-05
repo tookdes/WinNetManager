@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Xml;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace WinNetManager.Services;
 
@@ -23,13 +24,38 @@ public static class ProcessRunner
 
     private static Encoding GetNativeConsoleEncoding()
     {
+        int? configuredCodePage = null;
         try
         {
-            uint codePage = GetOEMCP();
-            if (codePage != 0)
-                return Encoding.GetEncoding((int)codePage);
+            using var key = Registry.CurrentUser.OpenSubKey(@"Console");
+            object? raw = key?.GetValue("CodePage");
+            if (raw is int i && i > 0)
+                configuredCodePage = i;
+            else if (raw != null && int.TryParse(raw.ToString(), out int parsed) && parsed > 0)
+                configuredCodePage = parsed;
         }
         catch { }
+
+        int oemCodePage = 0;
+        try { oemCodePage = checked((int)GetOEMCP()); }
+        catch { }
+
+        return ResolveNativeConsoleEncoding(configuredCodePage, oemCodePage);
+    }
+
+    internal static Encoding ResolveNativeConsoleEncoding(int? configuredCodePage, int oemCodePage)
+    {
+        if (configuredCodePage is > 0)
+        {
+            try { return Encoding.GetEncoding(configuredCodePage.Value); }
+            catch { }
+        }
+
+        if (oemCodePage > 0)
+        {
+            try { return Encoding.GetEncoding(oemCodePage); }
+            catch { }
+        }
 
         try { return Console.OutputEncoding; }
         catch { return Encoding.UTF8; }
@@ -265,7 +291,7 @@ public static class ProcessRunner
     /// Extracts S[@S='Error'] nodes and decodes _x000D_x000A_ sequences.
     /// Falls back to regex extraction if XML parsing fails.
     /// </summary>
-    private static string CleanCliXml(string raw)
+    internal static string CleanCliXml(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
 
@@ -280,7 +306,7 @@ public static class ProcessRunner
         {
             var sb = new StringBuilder();
             foreach (Match m in matches)
-                sb.AppendLine(WebUtility.HtmlDecode(DecodeCliXmlChars(m.Groups[1].Value)));
+                sb.AppendLine(DecodeCliXmlChars(WebUtility.HtmlDecode(m.Groups[1].Value)));
             return sb.ToString().Trim();
         }
 
