@@ -247,16 +247,17 @@ public class InterfaceMetricManager
 
     private static MetricResult ExecutePowerShell(string script)
     {
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 15000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 15000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
         {
-            string msg = error.Trim();
+            string msg = string.IsNullOrWhiteSpace(error) ? output.Trim() : error.Trim();
             if (CI(msg, "requires elevation") || CI(msg, "Access is denied") || CI(msg, "拒绝访问"))
                 msg = "错误：需要以管理员身份运行本程序。";
             else if (CI(msg, "not found") || CI(msg, "找不到"))
                 msg = "错误：找不到指定的网络接口。";
+            else if (string.IsNullOrWhiteSpace(msg))
+                msg = $"命令执行失败（退出码 {exitCode}）。";
             return new MetricResult { Success = false, Message = msg };
         }
 
