@@ -115,9 +115,10 @@ public static class ProcessRunner
     }
 
     /// <summary>
-    /// Runs a native Windows console tool using the OS OEM code page reported by GetOEMCP().
-    /// This matches the actual code page used by legacy tools such as ipconfig/netsh/route,
-    /// even when Windows display language differs from the system locale.
+    /// Runs a native Windows console tool using the effective console code page.
+    /// HKCU\Console\CodePage takes precedence because Windows console tools can be
+    /// configured to emit UTF-8 even when GetOEMCP() still reports a legacy OEM page.
+    /// Falls back to GetOEMCP(), then Console.OutputEncoding.
     /// </summary>
     public static string RunNative(string fileName, string arguments, out string error, int timeoutMs = 30000, CancellationToken cancellationToken = default)
         => RunNative(fileName, arguments, out error, out _, timeoutMs, cancellationToken);
