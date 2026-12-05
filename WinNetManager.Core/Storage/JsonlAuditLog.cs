@@ -9,6 +9,7 @@ namespace WinNetManager.Core.Storage;
 public sealed class JsonlAuditLog : IAuditLog
 {
     private readonly string _dir;
+    private readonly object _writeLock = new();
     private static readonly System.Text.Json.JsonSerializerOptions CompactJsonOptions = new(RuleJson.SerializerOptions)
     {
         WriteIndented = false,
@@ -42,7 +43,10 @@ public sealed class JsonlAuditLog : IAuditLog
             // JSONL 必须一条记录一行；RuleJson 的全局选项为了规则文件可读而启用了缩进，
             // 这里必须显式关闭，否则历史读取无法按记录恢复。
             string json = System.Text.Json.JsonSerializer.Serialize(safe, CompactJsonOptions);
-            File.AppendAllText(file, json + Environment.NewLine, new UTF8Encoding(false));
+            lock (_writeLock)
+            {
+                File.AppendAllText(file, json + Environment.NewLine, new UTF8Encoding(false));
+            }
         }
         catch { /* 审计写失败不致命 */ }
     }

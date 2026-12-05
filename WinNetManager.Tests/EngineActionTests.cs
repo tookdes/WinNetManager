@@ -88,6 +88,30 @@ public class EngineActionTests
     }
 
     [Fact]
+    public async Task RestartAction_NonZeroExitIsFailure_EvenWhenStderrContainsWarning()
+    {
+        using var fx = new EngineFixture();
+        fx.AddAdapter("A", "A", "10.0.0.2", "2001:db8::2");
+        var rule = fx.AddPingRule("A", "2400:3200::1", consecutive: 1, sustain: 0, dryRun: false);
+        rule.Actions.Clear();
+        rule.Actions.Add(new RestartAdapterAction { AdapterId = "A" });
+        fx.RuleStore.Save(fx.RuleStore.Rules);
+
+        fx.Shell.PowerShellExitCode = 1;
+        fx.Shell.PowerShellError = "WARNING: partial warning\nRestart-NetAdapter: Access is denied";
+        fx.Probes.SetPing("A", AddressFamilyKind.IPv6, "2400:3200::1", TriState.False);
+
+        fx.Clock.AdvanceMinutes(1);
+        await fx.TickAsync();
+        await fx.Engine.WaitForIdleAsync();
+
+        Assert.Single(fx.Shell.PowerShellScripts);
+        Assert.Contains(fx.Audit.Entries, e =>
+            e.ActionType == nameof(RestartAdapterAction) &&
+            e.Ok == false);
+    }
+
+    [Fact]
     public async Task SuppressedAdapter_PreventsCascadeTrigger()
     {
         using var fx = new EngineFixture();

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -114,6 +115,28 @@ public static class ProcessRunner
         return Run(psi, out error, out exitCode, timeoutMs, cancellationToken);
     }
 
+    public static string RunNative(string fileName, IEnumerable<string> arguments, out string error, int timeoutMs = 30000, CancellationToken cancellationToken = default)
+        => RunNative(fileName, arguments, out error, out _, timeoutMs, cancellationToken);
+
+    public static string RunNative(string fileName, IEnumerable<string> arguments, out string error, out int exitCode, int timeoutMs = 30000, CancellationToken cancellationToken = default)
+    {
+        Encoding encoding = GetNativeConsoleEncoding();
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = encoding,
+            StandardErrorEncoding = encoding,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var arg in arguments)
+            psi.ArgumentList.Add(arg);
+
+        return Run(psi, out error, out exitCode, timeoutMs, cancellationToken);
+    }
+
     private static string Run(ProcessStartInfo psi, out string error, out int exitCode, int timeoutMs, CancellationToken cancellationToken)
     {
         error = "";
@@ -125,9 +148,19 @@ public static class ProcessRunner
 
             var outputBuilder = new StringBuilder();
             var errorBuilder = new StringBuilder();
+            object outputLock = new();
+            object errorLock = new();
 
-            p.OutputDataReceived += (_, e) => { if (e.Data != null) outputBuilder.AppendLine(e.Data); };
-            p.ErrorDataReceived += (_, e) => { if (e.Data != null) errorBuilder.AppendLine(e.Data); };
+            p.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data == null) return;
+                lock (outputLock) outputBuilder.AppendLine(e.Data);
+            };
+            p.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data == null) return;
+                lock (errorLock) errorBuilder.AppendLine(e.Data);
+            };
 
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
@@ -146,10 +179,13 @@ public static class ProcessRunner
                     try { p.Kill(entireProcessTree: true); p.WaitForExit(5000); } catch { }
                     exitCode = -2;
                     error = $"Process timed out after {timeoutMs} ms.";
-                    string timeoutError = errorBuilder.ToString();
+                    string timeoutError;
+                    string timeoutOutput;
+                    lock (errorLock) timeoutError = errorBuilder.ToString();
+                    lock (outputLock) timeoutOutput = outputBuilder.ToString();
                     if (!string.IsNullOrWhiteSpace(timeoutError))
                         error += Environment.NewLine + CleanCliXml(timeoutError).Trim();
-                    return outputBuilder.ToString();
+                    return timeoutOutput;
                 }
             }
 
@@ -157,8 +193,12 @@ public static class ProcessRunner
             cancellationToken.ThrowIfCancellationRequested();
 
             exitCode = p.ExitCode;
-            error = CleanCliXml(errorBuilder.ToString());
-            return outputBuilder.ToString();
+            string finalError;
+            string finalOutput;
+            lock (errorLock) finalError = errorBuilder.ToString();
+            lock (outputLock) finalOutput = outputBuilder.ToString();
+            error = CleanCliXml(finalError);
+            return finalOutput;
         }
         catch (OperationCanceledException)
         {
@@ -240,7 +280,7 @@ public static class ProcessRunner
         {
             var sb = new StringBuilder();
             foreach (Match m in matches)
-                sb.AppendLine(DecodeCliXmlChars(m.Groups[1].Value));
+                sb.AppendLine(WebUtility.HtmlDecode(DecodeCliXmlChars(m.Groups[1].Value)));
             return sb.ToString().Trim();
         }
 

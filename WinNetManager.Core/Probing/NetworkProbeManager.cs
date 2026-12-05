@@ -109,9 +109,13 @@ public sealed class NetworkProbeManager : IProbeSource, IAdapterLocator
                     break;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException)
         {
-            snapshot.Results[req.Key] = new ProbeResult { State = TriState.Unknown, Reason = "已取消" };
+            snapshot.Results[req.Key] = new ProbeResult { State = TriState.Unknown, Reason = "探针内部超时/取消" };
         }
         catch (Exception ex)
         {
@@ -188,21 +192,23 @@ public sealed class NetworkProbeManager : IProbeSource, IAdapterLocator
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-            using (socket)
-            {
-                if (bindIp != null)
-                {
-                    var bindAddr = IPAddress.Parse(bindIp);
-                    socket.Bind(new IPEndPoint(bindAddr, 0));
-                }
-                if (ip != null)
-                    await socket.ConnectAsync(new IPEndPoint(ip, req.TcpPort), cts.Token);
-                else
-                    await socket.ConnectAsync(host, req.TcpPort, cts.Token);
-            }
+            IPAddress? bindAddr = bindIp == null ? null : IPAddress.Parse(bindIp);
+            AddressFamily family = SelectTcpAddressFamily(bindAddr, ip, req.Family);
+            using var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+            if (bindAddr != null)
+                socket.Bind(new IPEndPoint(bindAddr, 0));
+
+            if (ip != null)
+                await socket.ConnectAsync(new IPEndPoint(ip, req.TcpPort), cts.Token);
+            else
+                await socket.ConnectAsync(host, req.TcpPort, cts.Token);
+
             sw.Stop();
             return new ProbeResult { State = TriState.True, Reason = "TCP 连接成功", RttMs = sw.ElapsedMilliseconds };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (OperationCanceledException)
         {
@@ -213,6 +219,16 @@ public sealed class NetworkProbeManager : IProbeSource, IAdapterLocator
             return new ProbeResult { State = TriState.False, Reason = $"连接失败: {ex.Message}" };
         }
     }
+
+    internal static AddressFamily SelectTcpAddressFamily(
+        IPAddress? bindAddress,
+        IPAddress? targetAddress,
+        AddressFamilyKind requestedFamily)
+        => bindAddress?.AddressFamily
+            ?? targetAddress?.AddressFamily
+            ?? (requestedFamily == AddressFamilyKind.IPv6
+                ? AddressFamily.InterNetworkV6
+                : AddressFamily.InterNetwork);
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static string? PickStableAddress(IEnumerable<UnicastIPAddressInformation> addrs, AddressFamily family)

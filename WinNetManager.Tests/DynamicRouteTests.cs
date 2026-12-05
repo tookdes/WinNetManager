@@ -84,7 +84,9 @@ public class DynamicRouteTests
 
         Assert.Contains("$alias='O''Brien LAN'", script, StringComparison.Ordinal);
         Assert.Contains("$prefix='10.0.0.0/7'", script, StringComparison.Ordinal);
-        Assert.Contains("PolicyStore PersistentStore", script, StringComparison.Ordinal);
+        Assert.Contains("Get-NetRoute -PolicyStore PersistentStore", script, StringComparison.Ordinal);
+        Assert.Contains("New-NetRoute -AddressFamily IPv4", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("New-NetRoute -PolicyStore PersistentStore", script, StringComparison.Ordinal);
         Assert.Contains("NO_GATEWAY", script, StringComparison.Ordinal);
         Assert.Contains("SYNCED|", script, StringComparison.Ordinal);
     }

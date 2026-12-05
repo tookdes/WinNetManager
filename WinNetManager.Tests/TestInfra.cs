@@ -53,6 +53,9 @@ public sealed class FakeShell : IShell
     public List<string[]> ExeCalls { get; } = new();
     public int PingExitCode { get; set; } = 0;
     public string PingOutput { get; set; } = "";
+    public int PowerShellExitCode { get; set; } = 0;
+    public string PowerShellError { get; set; } = "";
+    public string PowerShellOutput { get; set; } = "";
 
     public string Run(string fileName, IEnumerable<string> arguments, out string error, out int exitCode, int timeoutMs)
     {
@@ -65,9 +68,9 @@ public sealed class FakeShell : IShell
     public string RunPowerShell(string script, out string error, out int exitCode, int timeoutMs)
     {
         PowerShellScripts.Add(script);
-        error = "";
-        exitCode = 0;
-        return "";
+        error = PowerShellError;
+        exitCode = PowerShellExitCode;
+        return PowerShellOutput;
     }
 
     public string RunPowerShell(string script, out string error, int timeoutMs)

@@ -13,13 +13,16 @@ public class DnsNrptManager
     private static string RunPowerShell(string script, out string error, int timeoutMs = 15000)
         => ProcessRunner.RunPowerShell(script, out error, timeoutMs);
 
+    private static string RunPowerShell(string script, out string error, out int exitCode, int timeoutMs = 15000)
+        => ProcessRunner.RunPowerShell(script, out error, out exitCode, timeoutMs);
+
     public List<NrptRule> GetRules()
     {
         var rules = new List<NrptRule>();
 
         string script =
             "Get-DnsClientNrptRule | " +
-            "Select-Object Name, Namespace, NameServers, Comment, GpoName | " +
+            "Select-Object Name, Namespace, @{Name='NameServers';Expression={[string]::Join(',', $_.NameServers)}}, Comment, GpoName | " +
             "ConvertTo-Csv -NoTypeInformation";
 
         string error;
@@ -146,11 +149,10 @@ public class DnsNrptManager
 
     private static DnsResult ExecuteDnsPowerShell(string script)
     {
-        string error;
-        RunPowerShell(script, out error);
+        RunPowerShell(script, out string error, out int exitCode);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-            return new DnsResult { Success = false, Message = TranslateError(error.Trim()) };
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
+            return new DnsResult { Success = false, Message = TranslateError(string.IsNullOrWhiteSpace(error) ? $"命令执行失败（退出码 {exitCode}）。" : error.Trim()) };
 
         return new DnsResult { Success = true };
     }
@@ -177,11 +179,10 @@ public class DnsNrptManager
         if (!string.IsNullOrEmpty(comment))
             sb.Append($" -Comment '{ProcessRunner.EscapePsSingleQuoted(comment)}'");
 
-        string error;
-        RunPowerShell(sb.ToString(), out error);
+        RunPowerShell(sb.ToString(), out string error, out int exitCode);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-            return new DnsResult { Success = false, Message = TranslateError(error.Trim()) };
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
+            return new DnsResult { Success = false, Message = TranslateError(string.IsNullOrWhiteSpace(error) ? $"命令执行失败（退出码 {exitCode}）。" : error.Trim()) };
 
         return new DnsResult { Success = true };
     }
@@ -193,22 +194,20 @@ public class DnsNrptManager
         if (!string.IsNullOrEmpty(gpoName))
             sb.Append($" -GpoName '{ProcessRunner.EscapePsSingleQuoted(gpoName)}'");
 
-        string error;
-        RunPowerShell(sb.ToString(), out error);
+        RunPowerShell(sb.ToString(), out string error, out int exitCode);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-            return new DnsResult { Success = false, Message = TranslateError(error.Trim()) };
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
+            return new DnsResult { Success = false, Message = TranslateError(string.IsNullOrWhiteSpace(error) ? $"命令执行失败（退出码 {exitCode}）。" : error.Trim()) };
 
         return new DnsResult { Success = true };
     }
 
     public DnsResult FlushCache()
     {
-        string error;
-        RunPowerShell("Clear-DnsClientCache", out error, 10000);
+        RunPowerShell("Clear-DnsClientCache", out string error, out int exitCode, 10000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-            return new DnsResult { Success = false, Message = error.Trim() };
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
+            return new DnsResult { Success = false, Message = string.IsNullOrWhiteSpace(error) ? $"命令执行失败（退出码 {exitCode}）。" : error.Trim() };
 
         return new DnsResult { Success = true };
     }

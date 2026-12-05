@@ -91,7 +91,7 @@ public class AdapterToggleManager
             int nbOpt = 0; // default
             if (!string.IsNullOrEmpty(ifGuid))
             {
-                string tcpKey = "Tcpip_" + ifGuid.Trim('{', '}');
+                string tcpKey = $"Tcpip_{{{ifGuid.Trim('{', '}')}}}";
                 if (nbMap.TryGetValue(tcpKey, out var nbVal))
                     nbOpt = nbVal;
             }
@@ -181,9 +181,10 @@ public class AdapterToggleManager
         // We need to find the interface GUID first, then set registry
         string alias = ProcessRunner.EscapePsSingleQuoted(adapterName);
         string script =
-            $"$guid = (Get-NetAdapter -Name '{alias}' -ErrorAction Stop).InterfaceGuid.Trim('{{','}}'); " +
-            $"$path = \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters\\Interfaces\\Tcpip_$guid\"; " +
-            $"Set-ItemProperty -LiteralPath $path -Name 'NetbiosOptions' -Value {option} -Type DWord";
+            $"$guid = (Get-NetAdapter -Name '{alias}' -ErrorAction Stop).InterfaceGuid.ToString().Trim('{{','}}'); " +
+            $"$path = \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters\\Interfaces\\Tcpip_{{$guid}}\"; " +
+            "if(-not (Test-Path -LiteralPath $path)){ throw \"NetBIOS registry key not found: $path\" }; " +
+            $"Set-ItemProperty -LiteralPath $path -Name 'NetbiosOptions' -Value {option} -Type DWord -ErrorAction Stop";
         return RunPs(script);
     }
 
@@ -191,8 +192,8 @@ public class AdapterToggleManager
     {
         string optName = option switch { 0 => "Default (DHCP)", 1 => "Enabled", 2 => "Disabled", _ => option.ToString() };
         return $"# NetBIOS over TCP/IP -> {optName}\n" +
-               $"$guid = (Get-NetAdapter -Name '{ProcessRunner.EscapePsSingleQuoted(adapterName)}').InterfaceGuid.Trim('{{','}}')\n" +
-               $"Set-ItemProperty 'HKLM:\\...\\NetBT\\Parameters\\Interfaces\\Tcpip_$guid' -Name NetbiosOptions -Value {option} -Type DWord";
+               $"$guid = (Get-NetAdapter -Name '{ProcessRunner.EscapePsSingleQuoted(adapterName)}').InterfaceGuid.ToString().Trim('{{','}}')\n" +
+               $"Set-ItemProperty 'HKLM:\\...\\NetBT\\Parameters\\Interfaces\\Tcpip_{{$guid}}' -Name NetbiosOptions -Value {option} -Type DWord";
     }
 
     // ── Use temporary IPv6 addresses (global) ────────────────────────
@@ -227,10 +228,9 @@ public class AdapterToggleManager
 
     private static DhcpResult RunPs(string script)
     {
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 15000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 15000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "\u8b66\u544a") && !CI(error, "Warning"))
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "\u8b66\u544a") && !CI(error, "Warning")))
         {
             string msg = error.Trim();
             if (CI(msg, "requires elevation") || CI(msg, "Access is denied") || CI(msg, "\u62d2\u7edd\u8bbf\u95ee"))

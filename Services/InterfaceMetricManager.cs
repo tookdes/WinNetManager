@@ -22,10 +22,9 @@ public class InterfaceMetricManager
             "Select-Object InterfaceAlias, AddressFamily, InterfaceIndex, AutomaticMetric, InterfaceMetric, WeakHostSend, WeakHostReceive, IgnoreDefaultRoutes, RouterDiscovery | " +
             "ConvertTo-Csv -NoTypeInformation";
 
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 15000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 15000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
             return metrics;
 
         var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
@@ -96,7 +95,7 @@ public class InterfaceMetricManager
             $"Set-NetIPInterface " +
             $"-InterfaceAlias '{ProcessRunner.EscapePsSingleQuoted(interfaceAlias)}' " +
             $"-AddressFamily {family} " +
-            $"-AutomaticMetric $true";
+            $"-AutomaticMetric Enabled";
 
         return ExecutePowerShell(script);
     }
@@ -112,7 +111,7 @@ public class InterfaceMetricManager
     {
         string family = addressFamily == "IPv6" ? "IPv6" : "IPv4";
         string safeAlias = ProcessRunner.EscapePsSingleQuoted(interfaceAlias);
-        return $"Set-NetIPInterface -InterfaceAlias '{safeAlias}' -AddressFamily {family} -AutomaticMetric $true";
+        return $"Set-NetIPInterface -InterfaceAlias '{safeAlias}' -AddressFamily {family} -AutomaticMetric Enabled";
     }
 
     public List<GatewayMetricInfo> GetGatewayMetrics()
@@ -124,10 +123,9 @@ public class InterfaceMetricManager
             "Select-Object InterfaceAlias, InterfaceIndex, AddressFamily, NextHop, RouteMetric | " +
             "ConvertTo-Csv -NoTypeInformation";
 
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 15000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 15000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
             return metrics;
 
         var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
@@ -243,22 +241,23 @@ public class InterfaceMetricManager
     public static string GetPinIpv6DefaultCommandPreview(string interfaceAlias, string nextHop, int metric)
     {
         return GetSetIgnoreDefaultRoutesCommandPreview(interfaceAlias, "IPv6", ignore: false)
-            + "\n" + GetSetRouterDiscoveryCommandPreview(interfaceAlias, "IPv6", enabled: false)
+            + "\n# RouterDiscovery 保持 Enabled，以继续通过 RA/SLAAC 学习和续租 IPv6 地址"
             + "\n" + $"netsh interface ipv6 add route prefix=::/0 interface='{ProcessRunner.EscapePsSingleQuoted(interfaceAlias)}' nexthop={ProcessRunner.EscapePsSingleQuoted(nextHop)} metric={metric} store=persistent";
     }
 
     private static MetricResult ExecutePowerShell(string script)
     {
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 15000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 15000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
         {
-            string msg = error.Trim();
+            string msg = string.IsNullOrWhiteSpace(error) ? output.Trim() : error.Trim();
             if (CI(msg, "requires elevation") || CI(msg, "Access is denied") || CI(msg, "拒绝访问"))
                 msg = "错误：需要以管理员身份运行本程序。";
             else if (CI(msg, "not found") || CI(msg, "找不到"))
                 msg = "错误：找不到指定的网络接口。";
+            else if (string.IsNullOrWhiteSpace(msg))
+                msg = $"命令执行失败（退出码 {exitCode}）。";
             return new MetricResult { Success = false, Message = msg };
         }
 

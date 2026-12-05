@@ -83,7 +83,6 @@ public static class NetworkProfileService
                 parsed == profileGuid)
             {
                 sigKey.DeleteSubKeyTree(subName, throwOnMissingSubKey: false);
-                break;
             }
         }
     }
