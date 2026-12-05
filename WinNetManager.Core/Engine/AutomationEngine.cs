@@ -154,11 +154,16 @@ public sealed class AutomationEngine : IDisposable
     /// <summary>系统网络变更/唤醒时调用：进入稳定等待期，避免抖动误触发。</summary>
     public void NotifyNetworkChanged()
     {
-        // 去抖：已在稳定等待期内时不再延长，避免频繁网络事件（DHCP/IPv6 RA/隐私地址轮换）
-        // 让引擎永远处于暂停状态
-        if (_settleUntil != null && _clock.Now < _settleUntil.Value) return;
-        _settleUntil = _clock.Now.AddSeconds(_options.NetworkChangeSettleSeconds);
-        _settleNotified = false;
+        // NetworkChange callbacks run on a different thread from LoopAsync.
+        lock (_lock)
+        {
+            var now = _clock.Now;
+            // 去抖：已在稳定等待期内时不再延长，避免频繁网络事件
+            // 让引擎永远处于暂停状态。
+            if (_settleUntil != null && now < _settleUntil.Value) return;
+            _settleUntil = now.AddSeconds(_options.NetworkChangeSettleSeconds);
+            _settleNotified = false;
+        }
         Emit(EngineEventKind.Log, $"检测到网络变更/唤醒，{_options.NetworkChangeSettleSeconds} 秒内暂停评估。", severity: 1);
     }
 
@@ -191,7 +196,9 @@ public sealed class AutomationEngine : IDisposable
             EmitOnceGrace(now);
             return;
         }
-        if (_settleUntil != null && now < _settleUntil.Value)
+        DateTime? settleUntil;
+        lock (_lock) settleUntil = _settleUntil;
+        if (settleUntil != null && now < settleUntil.Value)
         {
             EmitOnceSettle(now);
             return;
@@ -227,9 +234,14 @@ public sealed class AutomationEngine : IDisposable
     }
     private void EmitOnceSettle(DateTime now)
     {
-        if (_settleNotified) return;
-        _settleNotified = true;
-        int remaining = _settleUntil == null ? 0 : Math.Max(0, (int)Math.Ceiling((_settleUntil.Value - now).TotalSeconds));
+        DateTime? settleUntil;
+        lock (_lock)
+        {
+            if (_settleNotified) return;
+            _settleNotified = true;
+            settleUntil = _settleUntil;
+        }
+        int remaining = settleUntil == null ? 0 : Math.Max(0, (int)Math.Ceiling((settleUntil.Value - now).TotalSeconds));
         Emit(EngineEventKind.Log, $"网络稳定等待期：暂不评估（约剩 {remaining} 秒）。", severity: 1);
     }
 
