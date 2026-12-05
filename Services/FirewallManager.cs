@@ -173,9 +173,17 @@ public class FirewallManager
                 if (item.Contains('/'))
                 {
                     int slash = item.LastIndexOf('/');
-                    if (!IPAddress.TryParse(item[..slash], out _) || !int.TryParse(item[(slash + 1)..], out _))
+                    if (!IPAddress.TryParse(item[..slash], out var cidrAddress) ||
+                        !int.TryParse(item[(slash + 1)..], out int prefixLength))
                     {
                         error = "本地地址必须是有效 IP 或 CIDR。";
+                        return false;
+                    }
+
+                    int maxPrefix = cidrAddress.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
+                    if (prefixLength < 0 || prefixLength > maxPrefix)
+                    {
+                        error = $"CIDR 前缀长度超出范围：{item}（允许 0-{maxPrefix}）。";
                         return false;
                     }
                 }
@@ -199,6 +207,9 @@ public class FirewallManager
     {
         if (!ValidateRule(rule, out string validationError))
             return new FirewallCommandResult { Success = false, Message = validationError };
+
+        if (string.IsNullOrWhiteSpace(rule.Name))
+            rule.Name = "WinNetManager_" + Guid.NewGuid().ToString("N");
 
         string script = BuildNewRuleScript(rule);
         return Execute(script, 20000);
@@ -227,7 +238,7 @@ public class FirewallManager
     {
         string name = (rule.Name ?? "").Trim();
         if (string.IsNullOrWhiteSpace(name))
-            return new FirewallCommandResult { Success = false, Message = "找不到要删除的防火墙规则。" };
+            return new FirewallCommandResult { Success = false, Message = "找不到要启用/禁用的防火墙规则。" };
         string flag = enabled ? "True" : "False";
         string script = $"Set-NetFirewallRule -Name '{ProcessRunner.EscapePsSingleQuoted(name)}' -Enabled {flag} -ErrorAction Stop";
         return Execute(script, 15000);
@@ -235,16 +246,24 @@ public class FirewallManager
 
     public FirewallCommandResult ReplaceRule(FirewallRuleInfo original, FirewallRuleInfo updated)
     {
-        var add = AddRule(updated);
+        // Add-first preserves connectivity, but the replacement must have its own
+        // internal Name. Reusing the old GUID/name would collide; falling back to
+        // DisplayName during rollback could delete both old and new same-named rules.
+        var replacement = updated.Clone();
+        replacement.Name = "WinNetManager_" + Guid.NewGuid().ToString("N");
+
+        var add = AddRule(replacement);
         if (!add.Success)
             return add;
 
         var del = DeleteRule(original);
         if (!del.Success && !CI(del.Message, "找不到") && !CI(del.Message, "not found") && !CI(del.Message, "No MSFT_NetFirewallRule"))
         {
-            DeleteRule(updated);
+            _ = DeleteRule(replacement); // exact -Name rollback
             return new FirewallCommandResult { Success = false, Message = "新规则已添加，但旧规则删除失败：" + del.Message };
         }
+
+        updated.Name = replacement.Name;
         return new FirewallCommandResult { Success = true };
     }
 
@@ -267,6 +286,8 @@ public class FirewallManager
     {
         var sb = new StringBuilder();
         sb.Append("New-NetFirewallRule");
+        if (!string.IsNullOrWhiteSpace(rule.Name))
+            sb.Append($" -Name '{ProcessRunner.EscapePsSingleQuoted(rule.Name)}'");
         sb.Append($" -DisplayName '{ProcessRunner.EscapePsSingleQuoted(rule.DisplayName)}'");
         sb.Append($" -Direction {rule.Direction}");
         sb.Append($" -Action {rule.Action}");
