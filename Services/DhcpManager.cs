@@ -47,7 +47,7 @@ public class DhcpManager
                 IPv6Address = string.Join(", ", ipv6Addrs),
                 Gateway = string.Join(", ", gateways),
                 PrefixLength = prefix,
-                DhcpEnabled = ipv4Infos.Count > 0 && props.GetIPv4Properties()?.IsDhcpEnabled == true,
+                DhcpEnabled = props.GetIPv4Properties()?.IsDhcpEnabled == true,
             });
         }
 
@@ -219,7 +219,7 @@ public class DhcpManager
     private static DhcpResult RunIpConfig(string command, string adapterName, int timeoutMs)
     {
         string error;
-        string output = ProcessRunner.Run("ipconfig.exe", new[] { command, adapterName }, out error, out int exitCode, timeoutMs);
+        string output = ProcessRunner.RunNative("ipconfig.exe", new[] { command, adapterName }, out error, out int exitCode, timeoutMs);
 
         if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
             return new DhcpResult { Success = false, Message = error.Trim() };
