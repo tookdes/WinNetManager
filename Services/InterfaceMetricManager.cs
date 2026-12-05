@@ -123,10 +123,9 @@ public class InterfaceMetricManager
             "Select-Object InterfaceAlias, InterfaceIndex, AddressFamily, NextHop, RouteMetric | " +
             "ConvertTo-Csv -NoTypeInformation";
 
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 15000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 15000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
             return metrics;
 
         var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
@@ -242,7 +241,7 @@ public class InterfaceMetricManager
     public static string GetPinIpv6DefaultCommandPreview(string interfaceAlias, string nextHop, int metric)
     {
         return GetSetIgnoreDefaultRoutesCommandPreview(interfaceAlias, "IPv6", ignore: false)
-            + "\n" + GetSetRouterDiscoveryCommandPreview(interfaceAlias, "IPv6", enabled: false)
+            + "\n# RouterDiscovery 保持 Enabled，以继续通过 RA/SLAAC 学习和续租 IPv6 地址"
             + "\n" + $"netsh interface ipv6 add route prefix=::/0 interface='{ProcessRunner.EscapePsSingleQuoted(interfaceAlias)}' nexthop={ProcessRunner.EscapePsSingleQuoted(nextHop)} metric={metric} store=persistent";
     }
 
