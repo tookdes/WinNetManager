@@ -888,32 +888,14 @@ public class RoutingManager
         if (route.IsDynamicGateway)
             return AddDynamicRoute(route);
 
-        string prefix = route.DestinationPrefix ?? "";
-        string safeAlias = ProcessRunner.EscapePsSingleQuoted(route.InterfaceAlias);
-        string safeHop = ProcessRunner.EscapePsSingleQuoted(route.NextHop);
-        string metric = route.RouteMetric ?? "1";
-
-        string addCmd;
-        string setCmd;
-        if (route.AddressFamily == "IPv6")
-        {
-            addCmd = $"netsh interface ipv6 add route prefix={prefix} interface='{safeAlias}' nexthop={safeHop} metric={metric} store=persistent";
-            setCmd = $"netsh interface ipv6 set route prefix={prefix} interface='{safeAlias}' nexthop={safeHop} metric={metric} store=persistent";
-        }
-        else
-        {
-            addCmd = $"netsh interface ipv4 add route {prefix} interface='{safeAlias}' nexthop={safeHop} metric={metric} store=persistent";
-            setCmd = $"netsh interface ipv4 set route prefix={prefix} interface='{safeAlias}' nexthop={safeHop} metric={metric} store=persistent";
-        }
-
-        var add = ExecuteNetsh(addCmd);
+        var add = ExecuteNetsh(BuildNetshRouteArgs(route, "add"));
         if (add.Success)
             return add;
 
         if (ContainsIgnoreCase(add.Message, "already exists")
             || ContainsIgnoreCase(add.Message, "已存在"))
         {
-            var set = ExecuteNetsh(setCmd);
+            var set = ExecuteNetsh(BuildNetshRouteArgs(route, "set"));
             if (set.Success)
                 return new RouteCommandResult { Success = true, Message = "路由已在运行表中（常见于 IPv6 路由器通告），已改为更新度量并写入持久存储。" };
         }
@@ -929,34 +911,47 @@ public class RoutingManager
         if (route.IsDynamicGateway)
             return DeleteDynamicRoute(route);
 
-        string prefix = route.DestinationPrefix ?? "";
-        string safeAlias = ProcessRunner.EscapePsSingleQuoted(route.InterfaceAlias);
-        string safeHop = ProcessRunner.EscapePsSingleQuoted(route.NextHop);
-
-        string cmd;
-        if (route.AddressFamily == "IPv6")
-            cmd = $"netsh interface ipv6 delete route prefix={prefix} interface='{safeAlias}' nexthop={safeHop} store=persistent";
-        else
-            cmd = $"netsh interface ipv4 delete route {prefix} interface='{safeAlias}' nexthop={safeHop} store=persistent";
-
-        return ExecuteNetsh(cmd);
+        return ExecuteNetsh(BuildNetshRouteArgs(route, "delete"));
     }
 
-    private RouteCommandResult ExecuteNetsh(string netshCmd)
+    internal static IReadOnlyList<string> BuildNetshRouteArgs(RouteEntry route, string verb)
     {
-        // 用 $LASTEXITCODE 判断 netsh 是否成功，避免依赖本地化输出文本（Ok./确定。）
-        string script = $"{netshCmd}; exit $LASTEXITCODE";
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, out int exitCode, 30000);
+        string prefix = route.DestinationPrefix ?? "";
+        string alias = route.InterfaceAlias ?? "";
+        string hop = route.NextHop ?? "";
+        string metric = route.RouteMetric ?? "1";
 
-        bool hasRealError = !string.IsNullOrWhiteSpace(error)
-            && error.IndexOf("警告", StringComparison.OrdinalIgnoreCase) < 0
-            && error.IndexOf("Warning", StringComparison.OrdinalIgnoreCase) < 0;
+        var args = new List<string>
+        {
+            "interface",
+            route.AddressFamily == "IPv6" ? "ipv6" : "ipv4",
+            verb,
+            "route"
+        };
 
-        if (exitCode == 0 && !hasRealError)
+        args.Add(route.AddressFamily == "IPv6" ? $"prefix={prefix}" : prefix);
+        args.Add($"interface={alias}");
+        args.Add($"nexthop={hop}");
+        if (!verb.Equals("delete", StringComparison.OrdinalIgnoreCase))
+            args.Add($"metric={metric}");
+        args.Add("store=persistent");
+        return args;
+    }
+
+    private RouteCommandResult ExecuteNetsh(IEnumerable<string> arguments)
+    {
+        string output = ProcessRunner.RunNative(
+            "netsh.exe",
+            arguments,
+            out string error,
+            out int exitCode,
+            30000);
+
+        if (exitCode == 0)
             return new RouteCommandResult { Success = true, Message = output.Trim() };
 
-        string msg = (output + " " + error).Trim();
+        string msg = string.Join(Environment.NewLine,
+            new[] { output?.Trim(), error?.Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)));
         if (string.IsNullOrWhiteSpace(msg))
             msg = $"命令执行失败（退出码 {exitCode}）。";
         if (ContainsIgnoreCase(msg, "Access is denied") || ContainsIgnoreCase(msg, "拒绝访问") || ContainsIgnoreCase(msg, "需要提升的权限"))
@@ -966,7 +961,6 @@ public class RoutingManager
 
         return new RouteCommandResult { Success = false, Message = msg };
     }
-
 
     private string[] ParseCsvLine(string line) => CsvParser.ParseLine(line);
 }
