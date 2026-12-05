@@ -79,16 +79,18 @@ public sealed class RestartAdapterAction : ActionBase
             return Task.FromResult(new ActionResult { Ok = false, Message = "网卡不存在，无法重启。" });
 
         string script = $"Restart-NetAdapter -Name '{ProcessRunnerCompat.EscapePs(adapter.Name)}' -Confirm:$false";
-        string error;
-        ctx.Shell.RunPowerShell(script, out error, 60000);
+        string output = ctx.Shell.RunPowerShell(script, out string error, out int exitCode, 60000);
 
-        bool ok = string.IsNullOrWhiteSpace(error)
-            || error.Contains("警告", StringComparison.OrdinalIgnoreCase)
-            || error.Contains("Warning", StringComparison.OrdinalIgnoreCase);
+        bool ok = exitCode == 0 &&
+            (string.IsNullOrWhiteSpace(error)
+             || error.Contains("警告", StringComparison.OrdinalIgnoreCase)
+             || error.Contains("Warning", StringComparison.OrdinalIgnoreCase));
         return Task.FromResult(new ActionResult
         {
             Ok = ok,
-            Message = ok ? $"网卡「{adapter.Name}」重启命令已提交。" : error.Trim(),
+            Message = ok
+                ? $"网卡「{adapter.Name}」重启命令已提交。"
+                : string.Join(" ", new[] { error?.Trim(), output?.Trim() }.Where(s => !string.IsNullOrWhiteSpace(s))),
             IsDestructive = true,
             CommandPreview = script,
             SuppressAdapterIds = new[] { AdapterId },
