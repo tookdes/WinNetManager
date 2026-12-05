@@ -181,9 +181,10 @@ public class AdapterToggleManager
         // We need to find the interface GUID first, then set registry
         string alias = ProcessRunner.EscapePsSingleQuoted(adapterName);
         string script =
-            $"$guid = (Get-NetAdapter -Name '{alias}' -ErrorAction Stop).InterfaceGuid.Trim('{{','}}'); " +
-            $"$path = \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters\\Interfaces\\Tcpip_$guid\"; " +
-            $"Set-ItemProperty -LiteralPath $path -Name 'NetbiosOptions' -Value {option} -Type DWord";
+            $"$guid = (Get-NetAdapter -Name '{alias}' -ErrorAction Stop).InterfaceGuid.ToString().Trim('{{','}}'); " +
+            $"$path = \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters\\Interfaces\\Tcpip_{{$guid}}\"; " +
+            "if(-not (Test-Path -LiteralPath $path)){ throw \"NetBIOS registry key not found: $path\" }; " +
+            $"Set-ItemProperty -LiteralPath $path -Name 'NetbiosOptions' -Value {option} -Type DWord -ErrorAction Stop";
         return RunPs(script);
     }
 
@@ -191,8 +192,8 @@ public class AdapterToggleManager
     {
         string optName = option switch { 0 => "Default (DHCP)", 1 => "Enabled", 2 => "Disabled", _ => option.ToString() };
         return $"# NetBIOS over TCP/IP -> {optName}\n" +
-               $"$guid = (Get-NetAdapter -Name '{ProcessRunner.EscapePsSingleQuoted(adapterName)}').InterfaceGuid.Trim('{{','}}')\n" +
-               $"Set-ItemProperty 'HKLM:\\...\\NetBT\\Parameters\\Interfaces\\Tcpip_$guid' -Name NetbiosOptions -Value {option} -Type DWord";
+               $"$guid = (Get-NetAdapter -Name '{ProcessRunner.EscapePsSingleQuoted(adapterName)}').InterfaceGuid.ToString().Trim('{{','}}')\n" +
+               $"Set-ItemProperty 'HKLM:\\...\\NetBT\\Parameters\\Interfaces\\Tcpip_{{$guid}}' -Name NetbiosOptions -Value {option} -Type DWord";
     }
 
     // ── Use temporary IPv6 addresses (global) ────────────────────────
