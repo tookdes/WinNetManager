@@ -96,7 +96,7 @@ public class InterfaceMetricManager
             $"Set-NetIPInterface " +
             $"-InterfaceAlias '{ProcessRunner.EscapePsSingleQuoted(interfaceAlias)}' " +
             $"-AddressFamily {family} " +
-            $"-AutomaticMetric $true";
+            $"-AutomaticMetric Enabled";
 
         return ExecutePowerShell(script);
     }
@@ -112,7 +112,7 @@ public class InterfaceMetricManager
     {
         string family = addressFamily == "IPv6" ? "IPv6" : "IPv4";
         string safeAlias = ProcessRunner.EscapePsSingleQuoted(interfaceAlias);
-        return $"Set-NetIPInterface -InterfaceAlias '{safeAlias}' -AddressFamily {family} -AutomaticMetric $true";
+        return $"Set-NetIPInterface -InterfaceAlias '{safeAlias}' -AddressFamily {family} -AutomaticMetric Enabled";
     }
 
     public List<GatewayMetricInfo> GetGatewayMetrics()
