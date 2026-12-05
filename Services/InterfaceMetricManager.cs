@@ -22,10 +22,9 @@ public class InterfaceMetricManager
             "Select-Object InterfaceAlias, AddressFamily, InterfaceIndex, AutomaticMetric, InterfaceMetric, WeakHostSend, WeakHostReceive, IgnoreDefaultRoutes, RouterDiscovery | " +
             "ConvertTo-Csv -NoTypeInformation";
 
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 15000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 15000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
             return metrics;
 
         var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
