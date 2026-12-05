@@ -17,7 +17,10 @@ public class PortProxyManager
     private static readonly string[] Directions = { "v4tov4", "v6tov4", "v4tov6", "v6tov6" };
 
     private static string RunCommand(string fileName, string arguments, out string error, int timeoutMs = 15000)
-        => ProcessRunner.Run(fileName, arguments, out error, timeoutMs);
+        => ProcessRunner.RunNative(fileName, arguments, out error, timeoutMs);
+
+    private static string RunCommand(string fileName, string arguments, out string error, out int exitCode, int timeoutMs = 15000)
+        => ProcessRunner.RunNative(fileName, arguments, out error, out exitCode, timeoutMs);
 
     public List<PortProxyRule> GetRules()
     {
@@ -78,16 +81,12 @@ public class PortProxyManager
             $"connectaddress=\"{rule.ConnectAddress}\" connectport=\"{rule.ConnectPort}\" " +
             $"protocol=\"{rule.Protocol}\"";
 
-        string error;
-        RunCommand("netsh", args, out error);
+        string output = RunCommand("netsh", args, out string error, out int exitCode);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-        {
-            string msg = TranslateError(error.Trim());
-            return new PortProxyResult { Success = false, Message = msg };
-        }
+        if (exitCode != 0)
+            return new PortProxyResult { Success = false, Message = TranslateError(CombineCommandOutput(output, error, exitCode)) };
 
-        return new PortProxyResult { Success = true };
+        return new PortProxyResult { Success = true, Message = output.Trim() };
     }
 
     public PortProxyResult SetRule(PortProxyRule rule)
@@ -100,33 +99,27 @@ public class PortProxyManager
             $"connectaddress=\"{rule.ConnectAddress}\" connectport=\"{rule.ConnectPort}\" " +
             $"protocol=\"{rule.Protocol}\"";
 
-        string error;
-        RunCommand("netsh", args, out error);
+        string output = RunCommand("netsh", args, out string error, out int exitCode);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-        {
-            string msg = TranslateError(error.Trim());
-            return new PortProxyResult { Success = false, Message = msg };
-        }
+        if (exitCode != 0)
+            return new PortProxyResult { Success = false, Message = TranslateError(CombineCommandOutput(output, error, exitCode)) };
 
-        return new PortProxyResult { Success = true };
+        return new PortProxyResult { Success = true, Message = output.Trim() };
     }
 
     public PortProxyResult DeleteRule(PortProxyRule rule)
     {
+        if (!ValidateDeleteKey(rule, out string valErr))
+            return new PortProxyResult { Success = false, Message = valErr };
+
         string args = $"interface portproxy delete {rule.Direction} " +
             $"listenaddress=\"{rule.ListenAddress}\" listenport=\"{rule.ListenPort}\"";
 
-        string error;
-        RunCommand("netsh", args, out error);
+        string output = RunCommand("netsh", args, out string error, out int exitCode);
+        if (exitCode != 0)
+            return new PortProxyResult { Success = false, Message = TranslateError(CombineCommandOutput(output, error, exitCode)) };
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-        {
-            string msg = TranslateError(error.Trim());
-            return new PortProxyResult { Success = false, Message = msg };
-        }
-
-        return new PortProxyResult { Success = true };
+        return new PortProxyResult { Success = true, Message = output.Trim() };
     }
 
     public PortProxyResult ResetAll()
@@ -134,15 +127,12 @@ public class PortProxyManager
         // 先清理本工具创建的防火墙规则
         CleanupFirewallRules();
 
-        string error;
-        RunCommand("netsh", "interface portproxy reset", out error);
+        string output = RunCommand("netsh", "interface portproxy reset", out string error, out int exitCode);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-        {
-            return new PortProxyResult { Success = false, Message = error.Trim() };
-        }
+        if (exitCode != 0)
+            return new PortProxyResult { Success = false, Message = TranslateError(CombineCommandOutput(output, error, exitCode)) };
 
-        return new PortProxyResult { Success = true };
+        return new PortProxyResult { Success = true, Message = output.Trim() };
     }
 
     private void CleanupFirewallRules()
@@ -180,7 +170,7 @@ public class PortProxyManager
             error = $"协议无效：{rule.Protocol}（仅支持 tcp）";
             return false;
         }
-        if (string.IsNullOrEmpty(rule.ListenAddress) || !IsValidAddress(rule.ListenAddress))
+        if (string.IsNullOrEmpty(rule.ListenAddress) || !IsValidAddress(rule.ListenAddress, allowWildcard: true))
         {
             error = $"监听地址无效：{rule.ListenAddress}";
             return false;
@@ -211,12 +201,34 @@ public class PortProxyManager
         return true;
     }
 
-    private static bool IsValidAddress(string address)
+    private static bool IsValidAddress(string address, bool allowWildcard = false)
     {
         if (string.IsNullOrEmpty(address)) return false;
+        if (allowWildcard && address == "*") return true;
         if (address.IndexOfAny(new[] { '\"', ';', '&', '|', '<', '>', '(', ')' }) >= 0)
             return false;
         return System.Net.IPAddress.TryParse(address, out _);
+    }
+
+    private static bool ValidateDeleteKey(PortProxyRule rule, out string error)
+    {
+        error = "";
+        if (!ValidDirections.Contains(rule.Direction))
+        {
+            error = $"方向无效：{rule.Direction}";
+            return false;
+        }
+        if (!IsValidAddress(rule.ListenAddress, allowWildcard: true))
+        {
+            error = $"监听地址无效：{rule.ListenAddress}";
+            return false;
+        }
+        if (!int.TryParse(rule.ListenPort, out int port) || port <= 0 || port > 65535)
+        {
+            error = $"监听端口无效：{rule.ListenPort}";
+            return false;
+        }
+        return true;
     }
 
     public PortProxyResult AddFirewallRule(PortProxyRule rule)
@@ -224,16 +236,14 @@ public class PortProxyManager
         string name = GetFirewallRuleName(rule);
         string args = $"advfirewall firewall add rule name=\"{name}\" " +
             $"dir=in action=allow protocol={rule.Protocol} localport={rule.ListenPort}";
+        if (rule.ListenAddress != "*" && rule.ListenAddress != "0.0.0.0" && rule.ListenAddress != "::")
+            args += $" localip={rule.ListenAddress}";
 
-        string error;
-        RunCommand("netsh", args, out error);
+        string output = RunCommand("netsh", args, out string error, out int exitCode);
+        if (exitCode != 0)
+            return new PortProxyResult { Success = false, Message = TranslateFirewallError(CombineCommandOutput(output, error, exitCode)) };
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-        {
-            return new PortProxyResult { Success = false, Message = TranslateFirewallError(error.Trim()) };
-        }
-
-        return new PortProxyResult { Success = true };
+        return new PortProxyResult { Success = true, Message = output.Trim() };
     }
 
     public PortProxyResult DeleteFirewallRule(PortProxyRule rule)
@@ -241,15 +251,11 @@ public class PortProxyManager
         string name = GetFirewallRuleName(rule);
         string args = $"advfirewall firewall delete rule name=\"{name}\"";
 
-        string error;
-        RunCommand("netsh", args, out error);
+        string output = RunCommand("netsh", args, out string error, out int exitCode);
+        if (exitCode != 0)
+            return new PortProxyResult { Success = false, Message = TranslateFirewallError(CombineCommandOutput(output, error, exitCode)) };
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-        {
-            return new PortProxyResult { Success = false, Message = TranslateFirewallError(error.Trim()) };
-        }
-
-        return new PortProxyResult { Success = true };
+        return new PortProxyResult { Success = true, Message = output.Trim() };
     }
 
     public PortProxyResult UpdateFirewallRule(PortProxyRule oldRule, PortProxyRule newRule)
@@ -289,6 +295,15 @@ public class PortProxyManager
         {
             return false;
         }
+    }
+
+    private static string CombineCommandOutput(string output, string error, int exitCode)
+    {
+        string combined = string.Join(Environment.NewLine,
+            new[] { output?.Trim(), error?.Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        return string.IsNullOrWhiteSpace(combined)
+            ? $"命令执行失败（退出码 {exitCode}）。"
+            : combined;
     }
 
     private static string TranslateError(string error)
