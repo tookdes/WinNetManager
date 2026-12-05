@@ -19,7 +19,7 @@ public class DnsNrptManager
 
         string script =
             "Get-DnsClientNrptRule | " +
-            "Select-Object Name, Namespace, NameServers, Comment, GpoName | " +
+            "Select-Object Name, Namespace, @{Name='NameServers';Expression={[string]::Join(',', $_.NameServers)}}, Comment, GpoName | " +
             "ConvertTo-Csv -NoTypeInformation";
 
         string error;
