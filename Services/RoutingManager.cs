@@ -787,7 +787,7 @@ public class RoutingManager
                 new XElement(ns + "Actions",
                     new XAttribute("Context", "Author"),
                     new XElement(ns + "Exec",
-                        new XElement(ns + "Command", @"C:WindowsSystem32WindowsPowerShell1.0powershell.exe"),
+                        new XElement(ns + "Command", powershellExe),
                         new XElement(ns + "Arguments",
                             $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {encodedCommand}")))));
     }
