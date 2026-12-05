@@ -14,6 +14,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using WinNetManager.Core;
 
 namespace WinNetManager.Services;
 
@@ -2828,7 +2829,10 @@ Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-NetworkProfile/Operat
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrWhiteSpace(dir))
             Directory.CreateDirectory(dir);
-        File.WriteAllText(path, text ?? "", Utf8);
+        // Text artifacts pass through the same credential/query-token redactor used
+        // by the automation audit log. This retains host/path/network evidence while
+        // removing obvious URL query secrets, proxy credentials and auth headers.
+        File.WriteAllText(path, Redactor.Redact(text ?? ""), Utf8);
     }
 
     private static string EnsureDirectory(string root, string relative)
