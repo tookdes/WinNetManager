@@ -1,6 +1,6 @@
 # WinNetManager - Windows 网络管理工具
 
-C# .NET 8 + WPF 实现的 Windows 网络管理 GUI，一个面向 Windows 网络管理的「瑞士军刀」式工具。用于解决有线/WiFi 网卡反复新建导致的"以太网 2"、"WLAN 3"、"网络 2"等命名混乱问题，以及管理 Windows 持久路由、清理幽灵设备等一站式网络运维需求。
+C# .NET 10 LTS + WPF 实现的 Windows 网络管理 GUI，一个面向 Windows 网络管理的「瑞士军刀」式工具。用于解决有线/WiFi 网卡反复新建导致的"以太网 2"、"WLAN 3"、"网络 2"等命名混乱问题，以及管理 Windows 持久路由、清理幽灵设备等一站式网络运维需求。
 
 ## 设计哲学
 
