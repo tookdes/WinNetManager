@@ -728,6 +728,9 @@ public class RoutingManager
 
         string syncScript = BuildDynamicSyncScript(route, 10);
         string encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(syncScript));
+        string powershellExe = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 
         const string subscription =
             "<QueryList>" +
