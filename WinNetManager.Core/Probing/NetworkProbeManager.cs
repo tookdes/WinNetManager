@@ -188,21 +188,26 @@ public sealed class NetworkProbeManager : IProbeSource, IAdapterLocator
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-            using (socket)
-            {
-                if (bindIp != null)
-                {
-                    var bindAddr = IPAddress.Parse(bindIp);
-                    socket.Bind(new IPEndPoint(bindAddr, 0));
-                }
-                if (ip != null)
-                    await socket.ConnectAsync(new IPEndPoint(ip, req.TcpPort), cts.Token);
-                else
-                    await socket.ConnectAsync(host, req.TcpPort, cts.Token);
-            }
+            IPAddress? bindAddr = bindIp == null ? null : IPAddress.Parse(bindIp);
+            AddressFamily family = bindAddr?.AddressFamily
+                ?? ip?.AddressFamily
+                ?? (req.Family == AddressFamilyKind.IPv6 ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork);
+
+            using var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+            if (bindAddr != null)
+                socket.Bind(new IPEndPoint(bindAddr, 0));
+
+            if (ip != null)
+                await socket.ConnectAsync(new IPEndPoint(ip, req.TcpPort), cts.Token);
+            else
+                await socket.ConnectAsync(host, req.TcpPort, cts.Token);
+
             sw.Stop();
             return new ProbeResult { State = TriState.True, Reason = "TCP 连接成功", RttMs = sw.ElapsedMilliseconds };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (OperationCanceledException)
         {
