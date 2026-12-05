@@ -189,10 +189,7 @@ public sealed class NetworkProbeManager : IProbeSource, IAdapterLocator
         try
         {
             IPAddress? bindAddr = bindIp == null ? null : IPAddress.Parse(bindIp);
-            AddressFamily family = bindAddr?.AddressFamily
-                ?? ip?.AddressFamily
-                ?? (req.Family == AddressFamilyKind.IPv6 ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork);
-
+            AddressFamily family = SelectTcpAddressFamily(bindAddr, ip, req.Family);
             using var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
             if (bindAddr != null)
                 socket.Bind(new IPEndPoint(bindAddr, 0));
@@ -218,6 +215,16 @@ public sealed class NetworkProbeManager : IProbeSource, IAdapterLocator
             return new ProbeResult { State = TriState.False, Reason = $"连接失败: {ex.Message}" };
         }
     }
+
+    internal static AddressFamily SelectTcpAddressFamily(
+        IPAddress? bindAddress,
+        IPAddress? targetAddress,
+        AddressFamilyKind requestedFamily)
+        => bindAddress?.AddressFamily
+            ?? targetAddress?.AddressFamily
+            ?? (requestedFamily == AddressFamilyKind.IPv6
+                ? AddressFamily.InterNetworkV6
+                : AddressFamily.InterNetwork);
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static string? PickStableAddress(IEnumerable<UnicastIPAddressInformation> addrs, AddressFamily family)
