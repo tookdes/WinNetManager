@@ -224,7 +224,7 @@ public class RoutingManager
     private List<RouteEntry> GetPersistentRoutesViaRoutePrint(string? addressFamily)
     {
         var routes = new List<RouteEntry>();
-        bool wantV6 = addressFamily == "IPv6";
+        bool wantV6 = string.IsNullOrEmpty(addressFamily) || addressFamily == "IPv6";
         bool wantV4 = string.IsNullOrEmpty(addressFamily) || addressFamily == "IPv4";
 
         // Read IPv4 persistent routes from registry
@@ -784,7 +784,7 @@ public class RoutingManager
                 new XElement(ns + "Actions",
                     new XAttribute("Context", "Author"),
                     new XElement(ns + "Exec",
-                        new XElement(ns + "Command", "powershell.exe"),
+                        new XElement(ns + "Command", @"C:WindowsSystem32WindowsPowerShell1.0powershell.exe"),
                         new XElement(ns + "Arguments",
                             $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {encodedCommand}")))));
     }
@@ -843,7 +843,9 @@ public class RoutingManager
             "Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue; " +
             "Get-NetRoute -PolicyStore ActiveStore -AddressFamily IPv4 -InterfaceAlias $alias -DestinationPrefix $prefix -ErrorAction SilentlyContinue | " +
             "Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue; " +
-            "New-NetRoute -PolicyStore PersistentStore -AddressFamily IPv4 -InterfaceAlias $alias -DestinationPrefix $prefix -NextHop $gw -RouteMetric $metric -Confirm:$false -ErrorAction Stop | Out-Null; " +
+            // New-NetRoute without -PolicyStore writes both ActiveStore and PersistentStore.
+            // Microsoft documents PersistentStore as non-creatable via -PolicyStore.
+            "New-NetRoute -AddressFamily IPv4 -InterfaceAlias $alias -DestinationPrefix $prefix -NextHop $gw -RouteMetric $metric -Confirm:$false -ErrorAction Stop | Out-Null; " +
             "Write-Output ('SYNCED|' + $gw)";
     }
 
