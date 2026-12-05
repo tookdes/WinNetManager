@@ -94,11 +94,10 @@ public class DhcpManager
     public DhcpResult RestartAdapter(string adapterName)
     {
         string script = $"Restart-NetAdapter -Name '{ProcessRunner.EscapePsSingleQuoted(adapterName)}' -Confirm:$false";
-        string error;
-        ProcessRunner.RunPowerShell(script, out error, 20000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 20000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-            return new DhcpResult { Success = false, Message = error.Trim() };
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
+            return new DhcpResult { Success = false, Message = string.IsNullOrWhiteSpace(error) ? output.Trim() : error.Trim() };
 
         return new DhcpResult { Success = true, Message = "网卡已成功重启。" };
     }
@@ -126,11 +125,10 @@ public class DhcpManager
         string safeIp = ProcessRunner.EscapePsSingleQuoted(ip);
         string script = BuildSetStaticScript(alias, safeIp, prefixLength, ProcessRunner.EscapePsSingleQuoted(gateway ?? ""));
 
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 45000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 45000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-            return new DhcpResult { Success = false, Message = error.Trim() };
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
+            return new DhcpResult { Success = false, Message = string.IsNullOrWhiteSpace(error) ? output.Trim() : error.Trim() };
 
         return new DhcpResult
         {
@@ -188,11 +186,10 @@ public class DhcpManager
             $"Set-NetIPInterface -InterfaceAlias '{alias}' -AddressFamily IPv4 -Dhcp Enabled; " +
             $"Get-NetRoute -InterfaceAlias '{alias}' -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Remove-NetRoute -Confirm:$false";
 
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 20000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 20000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning"))
-            return new DhcpResult { Success = false, Message = error.Trim() };
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "警告") && !CI(error, "Warning")))
+            return new DhcpResult { Success = false, Message = string.IsNullOrWhiteSpace(error) ? output.Trim() : error.Trim() };
 
         return new DhcpResult
         {
