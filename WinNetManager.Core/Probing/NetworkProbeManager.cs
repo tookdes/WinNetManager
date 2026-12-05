@@ -109,9 +109,13 @@ public sealed class NetworkProbeManager : IProbeSource, IAdapterLocator
                     break;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException)
         {
-            snapshot.Results[req.Key] = new ProbeResult { State = TriState.Unknown, Reason = "已取消" };
+            snapshot.Results[req.Key] = new ProbeResult { State = TriState.Unknown, Reason = "探针内部超时/取消" };
         }
         catch (Exception ex)
         {
