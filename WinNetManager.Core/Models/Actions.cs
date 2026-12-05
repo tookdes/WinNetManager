@@ -145,7 +145,8 @@ public sealed class HttpRequestAction : ActionBase
     /// <summary>构建 curl 参数（ExecuteAsync 与 BuildCommandPreview 共用，保证预览与实际一致）。</summary>
     private List<string>? BuildArgs(ActionContext ctx)
     {
-        var args = new List<string> { "-sS", "-o", "NUL", "-w", "%{http_code}", "--connect-timeout", "5", "--max-time", (TimeoutMs / 1000).ToString() };
+        double timeoutSeconds = Math.Max(0.001, TimeoutMs / 1000.0);
+        var args = new List<string> { "-sS", "-o", "NUL", "-w", "%{http_code}", "--connect-timeout", "5", "--max-time", timeoutSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) };
         if (!string.Equals(Method, "GET", StringComparison.OrdinalIgnoreCase))
         {
             args.Add("-X"); args.Add(Method.ToUpperInvariant());
@@ -160,7 +161,13 @@ public sealed class HttpRequestAction : ActionBase
         }
         if (!string.IsNullOrWhiteSpace(SocksProxy))
         {
-            args.Add("--proxy"); args.Add($"socks5h://{SocksProxy}");
+            string proxy = SocksProxy.Trim();
+            if (!proxy.StartsWith("socks5://", StringComparison.OrdinalIgnoreCase) &&
+                !proxy.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase))
+            {
+                proxy = "socks5h://" + proxy;
+            }
+            args.Add("--proxy"); args.Add(proxy);
         }
         if (!string.IsNullOrWhiteSpace(ResolveHost) && !string.IsNullOrWhiteSpace(ResolveIp))
         {
