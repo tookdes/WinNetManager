@@ -91,7 +91,7 @@ public class AdapterToggleManager
             int nbOpt = 0; // default
             if (!string.IsNullOrEmpty(ifGuid))
             {
-                string tcpKey = "Tcpip_" + ifGuid.Trim('{', '}');
+                string tcpKey = $"Tcpip_{{{ifGuid.Trim('{', '}')}}}";
                 if (nbMap.TryGetValue(tcpKey, out var nbVal))
                     nbOpt = nbVal;
             }
