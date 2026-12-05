@@ -227,10 +227,9 @@ public class AdapterToggleManager
 
     private static DhcpResult RunPs(string script)
     {
-        string error;
-        string output = ProcessRunner.RunPowerShell(script, out error, 15000);
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 15000);
 
-        if (!string.IsNullOrEmpty(error) && !CI(error, "\u8b66\u544a") && !CI(error, "Warning"))
+        if (exitCode != 0 || (!string.IsNullOrEmpty(error) && !CI(error, "\u8b66\u544a") && !CI(error, "Warning")))
         {
             string msg = error.Trim();
             if (CI(msg, "requires elevation") || CI(msg, "Access is denied") || CI(msg, "\u62d2\u7edd\u8bbf\u95ee"))
