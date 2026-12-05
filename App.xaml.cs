@@ -18,13 +18,10 @@ public partial class App : Application
         // 单实例互斥：防止两个 WinNetManager 同时运行导致重复重启网卡/改配置文件。
         // 用 initiallyOwned:false + WaitOne(0) 并捕获 AbandonedMutexException，
         // 避免"前一个实例崩溃留下被遗弃的互斥体"导致 ApplicationException 闪退。
-        _instanceMutex = new System.Threading.Mutex(initiallyOwned: false, MutexName, out bool createdNew);
-        if (createdNew)
-        {
-            try { _instanceMutex.WaitOne(0); _ownsMutex = true; }
-            catch (System.Threading.AbandonedMutexException) { _ownsMutex = true; }
-            catch { _ownsMutex = false; }
-        }
+        _instanceMutex = new System.Threading.Mutex(initiallyOwned: false, MutexName, out _);
+        try { _ownsMutex = _instanceMutex.WaitOne(0); }
+        catch (System.Threading.AbandonedMutexException) { _ownsMutex = true; }
+        catch { _ownsMutex = false; }
         if (!_ownsMutex)
         {
             MessageBox.Show("WinNetManager 已在运行。\n\n为防止自动化规则冲突（例如两实例同时重启同一网卡），本程序只允许单实例。",
@@ -93,7 +90,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         // 停止引擎（保存运行时状态），再释放互斥体
-        try { if (WinNetManager.Services.Automation.AutomationHost.Engine != null) WinNetManager.Services.Automation.AutomationHost.Engine.Stop(); } catch { }
+        try { if (WinNetManager.Services.Automation.AutomationHost.Engine != null) WinNetManager.Services.Automation.AutomationHost.Engine.Dispose(); } catch { }
         if (_ownsMutex)
         {
             try { _instanceMutex?.ReleaseMutex(); } catch { }
