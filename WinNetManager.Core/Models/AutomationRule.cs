@@ -47,6 +47,10 @@ public sealed class AutomationRule
     /// <summary>用户备注。</summary>
     public string Note { get; set; } = "";
 
+    public AutomationRule CopyForEdit() =>
+        System.Text.Json.JsonSerializer.Deserialize<AutomationRule>(
+            System.Text.Json.JsonSerializer.Serialize(this, RuleJson.SerializerOptions), RuleJson.SerializerOptions)!;
+
     /// <summary>
     /// 规则"语义"内容哈希：条件/动作/时间门槛/预算。
     /// Enabled/DryRun/Name/Note/Id 变更不应重置运行时状态（否则禁用再启用会把冷却/预算/armed 清零）。

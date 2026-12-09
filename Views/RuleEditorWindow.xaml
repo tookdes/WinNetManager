@@ -157,7 +157,7 @@
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Border Style="{StaticResource ItemCard}">
-                                    <StackPanel>
+                                    <StackPanel IsEnabled="{Binding Editable}">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="56"/>
@@ -168,6 +168,7 @@
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Style="{StaticResource EditorLabel}" Text="类型"/>
                                             <ComboBox Grid.Column="1" SelectedValuePath="Tag" SelectedValue="{Binding Type}">
+                                                <ComboBoxItem Content="嵌套条件组（保留原设置）" Tag="group" IsEnabled="False"/>
                                                 <ComboBoxItem Content="IPv6 ping 失败" Tag="pingFail"/>
                                                 <ComboBoxItem Content="IPv4 ping 失败" Tag="pingFailV4"/>
                                                 <ComboBoxItem Content="IPv6 ping 成功" Tag="pingOk"/>

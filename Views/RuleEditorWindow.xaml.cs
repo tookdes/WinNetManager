@@ -26,8 +26,8 @@ public partial class RuleEditorWindow : Window
         DataContext = this;
         ConditionList.ItemsSource = _conditions;
         ActionList.ItemsSource = _actions;
-        _original = rule;
-        LoadRule(rule);
+        _original = rule?.CopyForEdit();
+        LoadRule(_original);
     }
 
     public AutomationRule? ResultRule { get; private set; }
@@ -204,6 +204,9 @@ public static class AdapterCatalog
 public sealed class ConditionRowViewModel : INotifyPropertyChanged
 {
     private string _type = "pingFail";
+    private ConditionGroup? _group;
+    private bool _treatMissingAsFailure = true;
+    public bool Editable => _group == null;
     private string _adapterId = "";
     private string _family = "IPv6";
     private string _targets = "";
@@ -227,10 +230,11 @@ public sealed class ConditionRowViewModel : INotifyPropertyChanged
 
     public ConditionBase ToCondition()
     {
+        if (_group != null) return _group; // group is displayed read-only
         switch (Type)
         {
             case "pingFailV4":
-                return new PingFailCondition { AdapterId = AdapterId, Family = AddressFamilyKind.IPv4, Targets = ParseTargets(), Mode = ParseMode(), TimeoutMs = ParseInt(TimeoutMs, 3000) };
+                return new PingFailCondition { TreatMissingAddressAsFailure = _treatMissingAsFailure, AdapterId = AdapterId, Family = AddressFamilyKind.IPv4, Targets = ParseTargets(), Mode = ParseMode(), TimeoutMs = ParseInt(TimeoutMs, 3000) };
             case "pingOk":
                 return new PingSucceedsCondition { AdapterId = AdapterId, Family = AddressFamilyKind.IPv6, Targets = ParseTargets(), Mode = ParseMode(), TimeoutMs = ParseInt(TimeoutMs, 3000) };
             case "pingOkV4":
@@ -244,7 +248,7 @@ public sealed class ConditionRowViewModel : INotifyPropertyChanged
             case "profileAfter":
                 return new ProfileLastConnectedAfterCondition { NewerName = NewerName.Trim(), OlderName = OlderName.Trim() };
             default: // pingFail
-                return new PingFailCondition { AdapterId = AdapterId, Family = AddressFamilyKind.IPv6, Targets = ParseTargets(), Mode = ParseMode(), TimeoutMs = ParseInt(TimeoutMs, 3000) };
+                return new PingFailCondition { TreatMissingAddressAsFailure = _treatMissingAsFailure, AdapterId = AdapterId, Family = AddressFamilyKind.IPv6, Targets = ParseTargets(), Mode = ParseMode(), TimeoutMs = ParseInt(TimeoutMs, 3000) };
         }
     }
 
@@ -253,7 +257,12 @@ public sealed class ConditionRowViewModel : INotifyPropertyChanged
         var vm = new ConditionRowViewModel();
         switch (c)
         {
+            case ConditionGroup g:
+                vm._group = g;
+                vm.Type = "group";
+                break;
             case PingFailCondition p:
+                vm._treatMissingAsFailure = p.TreatMissingAddressAsFailure;
                 vm.Type = p.Family == AddressFamilyKind.IPv6 ? "pingFail" : "pingFailV4";
                 vm.AdapterId = p.AdapterId;
                 vm.Targets = string.Join(", ", p.Targets);
