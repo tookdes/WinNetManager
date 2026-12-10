@@ -54,6 +54,11 @@ public class JsonSerializationTests
         Assert.DoesNotContain("secret-token", Redactor.Redact("https://example.com/hook?token=secret-token&x=1"));
         Assert.DoesNotContain("mypass", Redactor.Redact("socks5h://user:mypass@host:1080"));
         Assert.DoesNotContain("mypass", Redactor.Redact("Authorization: Bearer mypass"));
+
+        string assemblyText = "PublicKeyToken=31bf3856ad364e35; token=secret-token";
+        string redacted = Redactor.Redact(assemblyText);
+        Assert.Contains("PublicKeyToken=31bf3856ad364e35", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-token", redacted, StringComparison.Ordinal);
     }
 
     [Fact]

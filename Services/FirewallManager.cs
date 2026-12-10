@@ -246,6 +246,13 @@ public class FirewallManager
 
     public FirewallCommandResult ReplaceRule(FirewallRuleInfo original, FirewallRuleInfo updated)
     {
+        if (string.IsNullOrWhiteSpace(original.Name))
+            return new FirewallCommandResult
+            {
+                Success = false,
+                Message = "旧规则缺少内部 Name，无法安全替换。请刷新防火墙规则列表后重试。"
+            };
+
         // Add-first preserves connectivity, but the replacement must have its own
         // internal Name. Reusing the old GUID/name would collide; falling back to
         // DisplayName during rollback could delete both old and new same-named rules.

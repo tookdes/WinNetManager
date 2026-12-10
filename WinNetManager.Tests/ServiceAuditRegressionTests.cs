@@ -54,6 +54,43 @@ public class ServiceAuditRegressionTests
         Assert.True(PortProxyManager.ValidateRule(rule, out string error), error);
     }
 
+    [Fact]
+    public void NativeConsoleEncoding_PrefersConfiguredConsoleCodePage()
+    {
+        Assert.Equal(65001, ProcessRunner.ResolveNativeConsoleEncoding(65001, 936).CodePage);
+        Assert.Equal(936, ProcessRunner.ResolveNativeConsoleEncoding(null, 936).CodePage);
+    }
+
+    [Fact]
+    public void FirewallNoMatchTranslation_RecognizesChineseNetshMessage()
+    {
+        string translated = PortProxyManager.TranslateFirewallError("没有与指定标准相匹配的规则。");
+
+        Assert.Contains("找不到指定的防火墙规则", translated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FirewallReplace_RejectsOriginalWithoutInternalName()
+    {
+        var original = ValidFirewallRule();
+        original.Name = "";
+        var updated = ValidFirewallRule();
+
+        var result = new FirewallManager().ReplaceRule(original, updated);
+
+        Assert.False(result.Success);
+        Assert.Contains("内部 Name", result.Message, StringComparison.Ordinal);
+        Assert.True(string.IsNullOrWhiteSpace(updated.Name));
+    }
+
+    [Fact]
+    public void CliXmlRegexPath_DecodesHtmlEntitiesBeforeCliXmlEscapes()
+    {
+        string raw = "#< CLIXML\n<Objs><S S=\"Error\">&#x5F;x0041_</S></Objs>";
+
+        Assert.Equal("A", ProcessRunner.CleanCliXml(raw));
+    }
+
     [Theory]
     [InlineData("10.0.0.1/33")]
     [InlineData("2001:db8::1/129")]
