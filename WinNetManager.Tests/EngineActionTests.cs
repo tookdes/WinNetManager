@@ -353,4 +353,227 @@ public class EngineActionTests
         Assert.Empty(fx.Engine.GetState(rule.Id)!.RecentTriggerTimes);
     }
 
+    private static ActionContext CreateActionContext(EngineFixture fx) => new()
+    {
+        Shell = fx.Shell,
+        Profiles = fx.Profiles,
+        ProfileMutator = fx.ProfileMutator,
+        Adapters = fx.Probes,
+        Audit = fx.Audit,
+    };
+
+    [Theory]
+    [InlineData("--version")]
+    [InlineData("--config=/tmp/evil.cfg")]
+    [InlineData("-K")]
+    [InlineData("file:///C:/Windows/win.ini")]
+    [InlineData("ftp://example.com/file")]
+    [InlineData("gopher://example.com/1")]
+    [InlineData("https://example.com/path with spaces")]
+    [InlineData("https://example.com/path\r\n--config=evil")]
+    [InlineData("https://example.com/path\0null")]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task HttpRequestAction_RejectsInvalidUrl_FlagInjectionAndNonHttpSchemes(string badUrl)
+    {
+        using var fx = new EngineFixture();
+        var ctx = CreateActionContext(fx);
+        var action = new HttpRequestAction { Url = badUrl };
+
+        var result = await action.ExecuteAsync(ctx, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.DoesNotContain("指定出口网卡无可用地址", result.Message);
+        Assert.Empty(fx.Shell.ExeCalls);
+        Assert.Null(action.BuildCommandPreview(ctx));
+    }
+
+    [Fact]
+    public async Task HttpRequestAction_LoadedFromJsonRuleStore_RejectsInjectedFlagsAndFileScheme()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"wnm_http_sec_{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new WinNetManager.Core.Storage.JsonRuleStore(tmp);
+            store.Save(new[]
+            {
+                new AutomationRule
+                {
+                    Name = "imported",
+                    Enabled = false,
+                    DryRun = true,
+                    Actions =
+                    {
+                        new HttpRequestAction { Method = "GET", Url = "--version" },
+                        new HttpRequestAction { Method = "GET", Url = "file:///C:/Windows/win.ini" },
+                    },
+                },
+            });
+
+            var rules = store.Load();
+            Assert.Single(rules);
+            var httpActions = rules[0].Actions.OfType<HttpRequestAction>().ToList();
+            Assert.Equal(2, httpActions.Count);
+
+            using var fx = new EngineFixture();
+            var ctx = CreateActionContext(fx);
+
+            var r0 = await httpActions[0].ExecuteAsync(ctx, CancellationToken.None);
+            var r1 = await httpActions[1].ExecuteAsync(ctx, CancellationToken.None);
+
+            Assert.False(r0.Ok);
+            Assert.False(r1.Ok);
+            Assert.Empty(fx.Shell.ExeCalls);
+        }
+        finally
+        {
+            try { File.Delete(tmp); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("INVALID")]
+    [InlineData("GET --output evil")]
+    [InlineData("-X")]
+    [InlineData("POST\nGET")]
+    public async Task HttpRequestAction_RejectsInvalidMethod(string badMethod)
+    {
+        using var fx = new EngineFixture();
+        var ctx = CreateActionContext(fx);
+        var action = new HttpRequestAction { Method = badMethod, Url = "https://example.com/hook" };
+
+        var result = await action.ExecuteAsync(ctx, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Empty(fx.Shell.ExeCalls);
+        Assert.Null(action.BuildCommandPreview(ctx));
+    }
+
+    [Theory]
+    [InlineData("--config=/tmp/evil")]
+    [InlineData("http://127.0.0.1:8080")]
+    [InlineData("file:///etc/passwd")]
+    [InlineData("127.0.0.1")]
+    [InlineData("socks5://127.0.0.1")]
+    [InlineData("socks5://127.0.0.1:99999")]
+    [InlineData("127.0.0.1:1080/path")]
+    [InlineData("127.0.0.1:1080\r\n")]
+    [InlineData("127.0.0.1:1080 --version")]
+    public async Task HttpRequestAction_RejectsInvalidSocksProxy(string badProxy)
+    {
+        using var fx = new EngineFixture();
+        var ctx = CreateActionContext(fx);
+        var action = new HttpRequestAction { Url = "https://example.com/hook", SocksProxy = badProxy };
+
+        var result = await action.ExecuteAsync(ctx, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Empty(fx.Shell.ExeCalls);
+        Assert.Null(action.BuildCommandPreview(ctx));
+    }
+
+    [Theory]
+    [InlineData("example.com", "not-an-ip")]
+    [InlineData("example.com", "12345")]
+    [InlineData("example.com", "[2001:db8::1")]
+    [InlineData("example.com", "--output")]
+    [InlineData("-evil.com", "192.0.2.1")]
+    [InlineData("example.com:99999", "192.0.2.1")]
+    [InlineData("example.com:abc", "192.0.2.1")]
+    [InlineData("[not-ipv6]:443", "2001:db8::1")]
+    [InlineData("[2001:db8::1]extra", "2001:db8::2")]
+    [InlineData("example.com/path", "192.0.2.1")]
+    [InlineData("example.com", null)]
+    [InlineData(null, "192.0.2.1")]
+    public async Task HttpRequestAction_RejectsInvalidResolveHostOrIp(string? host, string? ip)
+    {
+        using var fx = new EngineFixture();
+        var ctx = CreateActionContext(fx);
+        var action = new HttpRequestAction
+        {
+            Url = "https://example.com/hook",
+            ResolveHost = host,
+            ResolveIp = ip,
+        };
+
+        var result = await action.ExecuteAsync(ctx, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Empty(fx.Shell.ExeCalls);
+        Assert.Null(action.BuildCommandPreview(ctx));
+    }
+
+    [Theory]
+    [InlineData("http://example.com/ping")]
+    [InlineData("https://example.com/hook?ok=1")]
+    public async Task HttpRequestAction_ValidHttpAndHttps_EmitsProtoAndEndOfOptions(string validUrl)
+    {
+        using var fx = new EngineFixture();
+        var ctx = CreateActionContext(fx);
+        var action = new HttpRequestAction { Method = "post", Url = validUrl };
+
+        await action.ExecuteAsync(ctx, CancellationToken.None);
+
+        Assert.Single(fx.Shell.ExeCalls);
+        string[] args = fx.Shell.ExeCalls[0];
+        Assert.True(args.Length >= 6);
+        Assert.Equal(new[] { "--proto", "=http,https", "--proto-redir", "=http,https", "--", validUrl }, args[^6..]);
+        Assert.Contains("-X", args);
+        Assert.Contains("POST", args);
+
+        string? preview = action.BuildCommandPreview(ctx);
+        Assert.NotNull(preview);
+        Assert.Contains("--proto =http,https --proto-redir =http,https --", preview);
+    }
+
+    [Fact]
+    public async Task HttpRequestAction_ValidSocksProxyAndResolveIpv6_FormatsArgsSafely()
+    {
+        using var fx = new EngineFixture();
+        var ctx = CreateActionContext(fx);
+        var action = new HttpRequestAction
+        {
+            Method = "GET",
+            Url = "https://example.com/hook",
+            SocksProxy = "socks5://[::1]:1080",
+            ResolveHost = "[2001:db8::1]:8443",
+            ResolveIp = "[2001:db8::2]",
+        };
+
+        await action.ExecuteAsync(ctx, CancellationToken.None);
+
+        Assert.Single(fx.Shell.ExeCalls);
+        string[] args = fx.Shell.ExeCalls[0];
+        int proxyIdx = Array.IndexOf(args, "--proxy");
+        Assert.True(proxyIdx >= 0);
+        Assert.Equal("socks5://[::1]:1080", args[proxyIdx + 1]);
+
+        int resolveIdx = Array.IndexOf(args, "--resolve");
+        Assert.True(resolveIdx >= 0);
+        Assert.Equal("[2001:db8::1]:8443:[2001:db8::2]", args[resolveIdx + 1]);
+        Assert.Equal(new[] { "--proto", "=http,https", "--proto-redir", "=http,https", "--", "https://example.com/hook" }, args[^6..]);
+    }
+
+    [Fact]
+    public async Task HttpRequestAction_MissingAdapterAddress_ReturnsDistinctError()
+    {
+        using var fx = new EngineFixture();
+        fx.AddAdapter("A", "A", ipv4: null, ipv6: "2001:db8::2");
+        var ctx = CreateActionContext(fx);
+        var action = new HttpRequestAction
+        {
+            Url = "https://example.com/hook",
+            ViaAdapterId = "A",
+            ViaAdapterFamily = AddressFamilyKind.IPv4,
+        };
+
+        var result = await action.ExecuteAsync(ctx, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("指定出口网卡无可用地址", result.Message);
+        Assert.Empty(fx.Shell.ExeCalls);
+    }
+
 }

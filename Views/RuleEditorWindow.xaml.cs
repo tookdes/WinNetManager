@@ -97,6 +97,15 @@ public partial class RuleEditorWindow : Window
             return;
         }
 
+        for (int i = 0; i < rule.Actions.Count; i++)
+        {
+            if (rule.Actions[i] is HttpRequestAction httpAction && !httpAction.TryValidate(out string? httpError))
+            {
+                MessageBox.Show($"动作 #{i + 1}（HTTP 请求）配置无效：{httpError}", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+        }
+
         ResultRule = rule;
         DialogResult = true;
     }

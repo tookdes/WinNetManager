@@ -1,4 +1,7 @@
 
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json.Serialization;
 using WinNetManager.Core.Abstractions;
 
@@ -111,6 +114,11 @@ public sealed class RestartAdapterAction : ActionBase
 /// <summary>HTTP 请求（curl.exe）：可绑定指定网卡源地址，或走 socks5h 代理。</summary>
 public sealed class HttpRequestAction : ActionBase
 {
+    private static readonly HashSet<string> AllowedMethods = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"
+    };
+
     public string Method { get; set; } = "GET";
     public string Url { get; set; } = "";
     public string? ViaAdapterId { get; set; }
@@ -121,16 +129,368 @@ public sealed class HttpRequestAction : ActionBase
     public int? ExpectedStatus { get; set; }
     public int TimeoutMs { get; set; } = 10000;
 
+    private readonly record struct ValidatedInputs(
+        string Url,
+        string Method,
+        string? SocksProxy,
+        string? ResolveArg);
+
+    /// <summary>校验所有 HTTP 请求字段，防止 curl 参数注入与非 HTTP(S) 协议访问。</summary>
+    public bool TryValidate(out string? error)
+        => TryValidateInputs(out _, out error);
+
+    private bool TryValidateInputs(out ValidatedInputs validated, out string? error)
+    {
+        validated = default;
+
+        if (!TryValidateUrl(Url, out var parsedUri, out error))
+            return false;
+
+        if (!TryValidateMethod(Method, out string normalizedMethod, out error))
+            return false;
+
+        if (!TryValidateSocksProxy(SocksProxy, out string? normalizedProxy, out error))
+            return false;
+
+        if (!TryValidateResolve(ResolveHost, ResolveIp, parsedUri!, out string? resolveArg, out error))
+            return false;
+
+        validated = new ValidatedInputs(Url, normalizedMethod, normalizedProxy, resolveArg);
+        error = null;
+        return true;
+    }
+
+    private static bool ContainsControlChar(string value)
+    {
+        foreach (char c in value)
+        {
+            if (char.IsControl(c)) return true;
+        }
+        return false;
+    }
+
+    private static bool ContainsWhitespaceOrControl(string value)
+    {
+        foreach (char c in value)
+        {
+            if (char.IsWhiteSpace(c) || char.IsControl(c)) return true;
+        }
+        return false;
+    }
+
+    private static bool TryValidateUrl(string? rawUrl, out Uri? uri, out string? error)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(rawUrl))
+        {
+            error = "HTTP 请求 URL 不能为空。";
+            return false;
+        }
+        if (ContainsWhitespaceOrControl(rawUrl))
+        {
+            error = "HTTP 请求 URL 不能包含空白或控制字符。";
+            return false;
+        }
+        if (rawUrl.StartsWith('-'))
+        {
+            error = "HTTP 请求 URL 不能以 '-' 开头。";
+            return false;
+        }
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out uri))
+        {
+            error = "HTTP 请求 URL 格式无效。";
+            return false;
+        }
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            error = $"HTTP 请求仅允许 http/https 协议，不支持 {uri.Scheme}。";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(uri.Host) || uri.Port is < 1 or > 65535)
+        {
+            error = "HTTP 请求 URL 缺少有效主机或端口。";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static bool TryValidateMethod(string? rawMethod, out string normalizedMethod, out string? error)
+    {
+        normalizedMethod = "";
+        if (string.IsNullOrWhiteSpace(rawMethod) ||
+            ContainsWhitespaceOrControl(rawMethod) ||
+            rawMethod.StartsWith('-') ||
+            !AllowedMethods.Contains(rawMethod))
+        {
+            error = "HTTP 请求方法无效，仅允许 GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS。";
+            return false;
+        }
+
+        normalizedMethod = rawMethod.ToUpperInvariant();
+        error = null;
+        return true;
+    }
+
+    private static bool TryValidateSocksProxy(string? rawProxy, out string? normalizedProxy, out string? error)
+    {
+        normalizedProxy = null;
+        if (string.IsNullOrEmpty(rawProxy))
+        {
+            error = null;
+            return true;
+        }
+        if (ContainsControlChar(rawProxy))
+        {
+            error = "SOCKS5 代理地址不能包含控制字符。";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(rawProxy))
+        {
+            error = null;
+            return true;
+        }
+
+        string proxy = rawProxy.Trim();
+        if (ContainsWhitespaceOrControl(proxy))
+        {
+            error = "SOCKS5 代理地址不能包含空白或控制字符。";
+            return false;
+        }
+        if (proxy.StartsWith('-'))
+        {
+            error = "SOCKS5 代理地址不能以 '-' 开头。";
+            return false;
+        }
+
+        string candidate = proxy.Contains("://", StringComparison.Ordinal)
+            ? proxy
+            : "socks5h://" + proxy;
+
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var proxyUri))
+        {
+            error = "SOCKS5 代理地址格式无效。";
+            return false;
+        }
+        if (!string.Equals(proxyUri.Scheme, "socks5", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(proxyUri.Scheme, "socks5h", StringComparison.OrdinalIgnoreCase))
+        {
+            error = $"SOCKS5 代理仅允许 socks5:// 或 socks5h:// 协议，不支持 {proxyUri.Scheme}。";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(proxyUri.Host) ||
+            proxyUri.HostNameType == UriHostNameType.Unknown ||
+            proxyUri.Port is < 1 or > 65535)
+        {
+            error = "SOCKS5 代理必须包含有效的主机名和端口（1-65535）。";
+            return false;
+        }
+        if (!string.IsNullOrEmpty(proxyUri.Query) ||
+            !string.IsNullOrEmpty(proxyUri.Fragment) ||
+            (!string.IsNullOrEmpty(proxyUri.AbsolutePath) && proxyUri.AbsolutePath != "/"))
+        {
+            error = "SOCKS5 代理地址不能包含路径、查询参数或片段。";
+            return false;
+        }
+
+        normalizedProxy = candidate;
+        error = null;
+        return true;
+    }
+
+    private static bool TryValidateResolve(string? rawHost, string? rawIp, Uri requestUri, out string? resolveArg, out string? error)
+    {
+        resolveArg = null;
+        if (!string.IsNullOrEmpty(rawHost) && ContainsControlChar(rawHost))
+        {
+            error = "--resolve 域名不能包含控制字符。";
+            return false;
+        }
+        if (!string.IsNullOrEmpty(rawIp) && ContainsControlChar(rawIp))
+        {
+            error = "--resolve IP 地址不能包含控制字符。";
+            return false;
+        }
+
+        bool hasHost = !string.IsNullOrWhiteSpace(rawHost);
+        bool hasIp = !string.IsNullOrWhiteSpace(rawIp);
+        if (!hasHost && !hasIp)
+        {
+            error = null;
+            return true;
+        }
+        if (hasHost != hasIp)
+        {
+            error = "--resolve 域名与固定 IP 必须同时填写。";
+            return false;
+        }
+
+        string hostInput = rawHost!.Trim();
+        string ipInput = rawIp!.Trim();
+        if (ContainsWhitespaceOrControl(hostInput) || hostInput.StartsWith('-'))
+        {
+            error = "--resolve 域名格式无效。";
+            return false;
+        }
+        if (ContainsWhitespaceOrControl(ipInput) || ipInput.StartsWith('-'))
+        {
+            error = "--resolve IP 地址格式无效。";
+            return false;
+        }
+
+        if (!TryParseResolveIp(ipInput, out string formattedIp))
+        {
+            error = "--resolve IP 地址无效，请填写合法的 IPv4 或 IPv6 地址。";
+            return false;
+        }
+
+        int defaultPort = requestUri.Port > 0
+            ? requestUri.Port
+            : (string.Equals(requestUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ? 80 : 443);
+
+        if (!TryParseResolveHost(hostInput, defaultPort, out string formattedHost, out int port))
+        {
+            error = "--resolve 域名或端口无效。";
+            return false;
+        }
+
+        resolveArg = $"{formattedHost}:{port}:{formattedIp}";
+        error = null;
+        return true;
+    }
+
+    private static bool TryParseResolveIp(string ipInput, out string formattedIp)
+    {
+        formattedIp = "";
+        string raw = ipInput;
+        bool bracketed = false;
+        if (raw.StartsWith('[') || raw.EndsWith(']'))
+        {
+            if (!(raw.StartsWith('[') && raw.EndsWith(']') && raw.Length > 2))
+                return false;
+            raw = raw[1..^1];
+            bracketed = true;
+        }
+
+        if (raw.Contains('%') || !IPAddress.TryParse(raw, out var ip))
+            return false;
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            if (bracketed || raw.Count(c => c == '.') != 3)
+                return false;
+            formattedIp = ip.ToString();
+            return true;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            formattedIp = $"[{ip}]";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryParseResolveHost(string hostInput, int defaultPort, out string formattedHost, out int port)
+    {
+        formattedHost = "";
+        port = defaultPort;
+
+        if (hostInput.StartsWith('['))
+        {
+            int close = hostInput.IndexOf(']');
+            if (close <= 1) return false;
+
+            string inner = hostInput[1..close];
+            string rest = hostInput[(close + 1)..];
+            if (inner.Contains('%') || !IPAddress.TryParse(inner, out var ipv6) || ipv6.AddressFamily != AddressFamily.InterNetworkV6)
+                return false;
+
+            if (!string.IsNullOrEmpty(rest))
+            {
+                if (!rest.StartsWith(':') || !TryParsePort(rest[1..], out port))
+                    return false;
+            }
+
+            formattedHost = $"[{ipv6}]";
+            return true;
+        }
+
+        if (hostInput.Contains(']'))
+            return false;
+
+        // 无方括号的纯 IPv6 地址（含多个冒号）
+        int firstColon = hostInput.IndexOf(':');
+        int lastColon = hostInput.LastIndexOf(':');
+        if (firstColon >= 0 && firstColon != lastColon)
+        {
+            if (hostInput.Contains('%') || !IPAddress.TryParse(hostInput, out var ipv6) || ipv6.AddressFamily != AddressFamily.InterNetworkV6)
+                return false;
+            formattedHost = $"[{ipv6}]";
+            return true;
+        }
+
+        string hostPart = hostInput;
+        if (lastColon >= 0)
+        {
+            if (lastColon == 0 || !TryParsePort(hostInput[(lastColon + 1)..], out port))
+                return false;
+            hostPart = hostInput[..lastColon];
+        }
+
+        if (IPAddress.TryParse(hostPart, out var ipv4) && ipv4.AddressFamily == AddressFamily.InterNetwork && hostPart.Count(c => c == '.') == 3)
+        {
+            formattedHost = ipv4.ToString();
+            return true;
+        }
+
+        if (!IsValidDnsHost(hostPart))
+            return false;
+
+        formattedHost = hostPart;
+        return true;
+    }
+
+    private static bool TryParsePort(string value, out int port)
+        => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port is >= 1 and <= 65535;
+
+    private static bool IsValidDnsHost(string host)
+    {
+        if (string.IsNullOrEmpty(host) || host.Length > 253)
+            return false;
+
+        string normalized = host.EndsWith('.') ? host[..^1] : host;
+        if (string.IsNullOrEmpty(normalized))
+            return false;
+
+        string[] labels = normalized.Split('.');
+        foreach (string label in labels)
+        {
+            if (label.Length is < 1 or > 63)
+                return false;
+            if (label[0] == '-' || label[^1] == '-')
+                return false;
+            foreach (char c in label)
+            {
+                if (!(char.IsAsciiLetterOrDigit(c) || c == '-'))
+                    return false;
+            }
+        }
+        return true;
+    }
+
     public override async Task<ActionResult> ExecuteAsync(ActionContext ctx, CancellationToken ct)
     {
-        var args = BuildArgs(ctx);
-        if (args == null)
-            return new ActionResult { Ok = false, Message = "指定出口网卡无可用地址，无法绑定发送。" };
+        if (!TryBuildArgs(ctx, out var args, out var errorMsg))
+            return new ActionResult { Ok = false, Message = errorMsg! };
 
         string error = "";
         int exitCode = -2;
         string output = "";
-        await Task.Run(() => { output = ctx.Shell.Run("curl.exe", args, out error, out exitCode, TimeoutMs + 5000); }, ct);
+        await Task.Run(() => { output = ctx.Shell.Run("curl.exe", args!, out error, out exitCode, TimeoutMs + 5000); }, ct);
         bool parsed = int.TryParse(output.Trim(), out int status);
         bool ok = exitCode == 0 && parsed && (ExpectedStatus == null || status == ExpectedStatus.Value);
         string msg = ok
@@ -140,90 +500,55 @@ public sealed class HttpRequestAction : ActionBase
         {
             Ok = ok,
             Message = msg,
-            CommandPreview = "curl " + string.Join(" ", args.Select(Redactor.RedactArg)),
+            CommandPreview = "curl " + string.Join(" ", args!.Select(Redactor.RedactArg)),
         };
     }
 
     /// <summary>构建 curl 参数（ExecuteAsync 与 BuildCommandPreview 共用，保证预览与实际一致）。</summary>
-    private List<string>? BuildArgs(ActionContext ctx)
+    private bool TryBuildArgs(ActionContext ctx, out List<string>? args, out string? error)
     {
+        args = null;
+        if (!TryValidateInputs(out var validated, out error))
+            return false;
+
         double timeoutSeconds = Math.Max(0.001, TimeoutMs / 1000.0);
-        var args = new List<string> { "-sS", "-o", "NUL", "-w", "%{http_code}", "--connect-timeout", "5", "--max-time", timeoutSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) };
-        if (!string.Equals(Method, "GET", StringComparison.OrdinalIgnoreCase))
+        var built = new List<string> { "-sS", "-o", "NUL", "-w", "%{http_code}", "--connect-timeout", "5", "--max-time", timeoutSeconds.ToString("0.###", CultureInfo.InvariantCulture) };
+        if (!string.Equals(validated.Method, "GET", StringComparison.OrdinalIgnoreCase))
         {
-            args.Add("-X"); args.Add(Method.ToUpperInvariant());
+            built.Add("-X"); built.Add(validated.Method);
         }
 
         if (!string.IsNullOrWhiteSpace(ViaAdapterId))
         {
             var adapter = ctx.Adapters.GetAdapter(ViaAdapterId!);
             var viaIp = adapter?.GetGlobalAddress(ViaAdapterFamily);
-            if (viaIp == null) return null;
-            args.Add("--interface"); args.Add(viaIp);
-        }
-        if (!string.IsNullOrWhiteSpace(SocksProxy))
-        {
-            string proxy = SocksProxy.Trim();
-            if (!proxy.StartsWith("socks5://", StringComparison.OrdinalIgnoreCase) &&
-                !proxy.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase))
+            if (viaIp == null)
             {
-                proxy = "socks5h://" + proxy;
+                error = "指定出口网卡无可用地址，无法绑定发送。";
+                return false;
             }
-            args.Add("--proxy"); args.Add(proxy);
+            built.Add("--interface"); built.Add(viaIp);
         }
-        if (!string.IsNullOrWhiteSpace(ResolveHost) && !string.IsNullOrWhiteSpace(ResolveIp))
+        if (validated.SocksProxy != null)
         {
-            string? resolve = BuildResolveArg();
-            if (resolve != null)
-            {
-                args.Add("--resolve");
-                args.Add(resolve);
-            }
+            built.Add("--proxy"); built.Add(validated.SocksProxy);
         }
-        args.Add(Url);
-        return args;
-    }
-
-    /// <summary>
-    /// 生成 curl --resolve 的 HOST:PORT:ADDRESS。
-    /// 端口优先取 URL 中的端口（默认 80/443）；ResolveHost 可带 :port 或 IPv6 方括号。
-    /// </summary>
-    private string? BuildResolveArg()
-    {
-        string host = ResolveHost!.Trim();
-        int port = 443;
-        if (Uri.TryCreate(Url, UriKind.Absolute, out var uri) && uri.Port > 0)
+        if (validated.ResolveArg != null)
         {
-            port = uri.Port;
-            if (uri.Scheme == Uri.UriSchemeHttp && uri.IsDefaultPort) port = 80;
+            built.Add("--resolve");
+            built.Add(validated.ResolveArg);
         }
 
-        if (host.StartsWith('['))
-        {
-            int close = host.IndexOf(']');
-            if (close > 0)
-            {
-                string inner = host[1..close];
-                string rest = host[(close + 1)..];
-                if (rest.StartsWith(':') && int.TryParse(rest[1..], out int p)) port = p;
-                host = inner;
-            }
-        }
-        else
-        {
-            // 非方括号的 host:port（IPv4 主机名场景）
-            int lastColon = host.LastIndexOf(':');
-            if (lastColon > 0 && host.IndexOf(':') == lastColon)
-            {
-                if (int.TryParse(host[(lastColon + 1)..], out int p)) port = p;
-                host = host[..lastColon];
-            }
-        }
+        built.Add("--proto");
+        built.Add("=http,https");
+        built.Add("--proto-redir");
+        built.Add("=http,https");
+        built.Add("--");
+        built.Add(validated.Url);
 
-        string hostPart = host.Contains(':') ? $"[{host}]" : host;
-        string ipPart = ResolveIp!.Trim();
-        if (ipPart.Contains(':')) ipPart = $"[{ipPart}]";
-        return $"{hostPart}:{port}:{ipPart}";
+        args = built;
+        error = null;
+        return true;
     }
 
     public override string Describe()
@@ -234,9 +559,8 @@ public sealed class HttpRequestAction : ActionBase
 
     public override string? BuildCommandPreview(ActionContext ctx)
     {
-        var args = BuildArgs(ctx);
-        if (args == null) return null;
-        return string.Join(" ", args.Select(Redactor.RedactArg));
+        if (!TryBuildArgs(ctx, out var args, out _)) return null;
+        return string.Join(" ", args!.Select(Redactor.RedactArg));
     }
 }
 
