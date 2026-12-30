@@ -57,5 +57,5 @@ public static class FirewallPortSpec
     public static string Join(IEnumerable<string> ports) => string.Join(",", ports);
 
     public static string ToPowerShellArray(IEnumerable<string> ports)
-        => string.Join(",", ports.Select(p => "'" + p.Replace("'", "''") + "'"));
+        => string.Join(",", ports.Select(p => "'" + PowerShellEscaping.EscapeSingleQuoted(p) + "'"));
 }

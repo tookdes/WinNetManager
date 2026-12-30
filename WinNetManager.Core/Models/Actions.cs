@@ -490,7 +490,9 @@ public sealed class HttpRequestAction : ActionBase
         string error = "";
         int exitCode = -2;
         string output = "";
-        await Task.Run(() => { output = ctx.Shell.Run("curl.exe", args!, out error, out exitCode, TimeoutMs + 5000); }, ct);
+        // Resolve the inbox Windows curl, not an executable from the working directory or PATH.
+        string curl = OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "curl.exe") : "curl.exe";
+        await Task.Run(() => { output = ctx.Shell.Run(curl, args!, out error, out exitCode, TimeoutMs + 5000); }, ct);
         bool parsed = int.TryParse(output.Trim(), out int status);
         bool ok = exitCode == 0 && parsed && (ExpectedStatus == null || status == ExpectedStatus.Value);
         string msg = ok
@@ -512,7 +514,8 @@ public sealed class HttpRequestAction : ActionBase
             return false;
 
         double timeoutSeconds = Math.Max(0.001, TimeoutMs / 1000.0);
-        var built = new List<string> { "-sS", "-o", "NUL", "-w", "%{http_code}", "--connect-timeout", "5", "--max-time", timeoutSeconds.ToString("0.###", CultureInfo.InvariantCulture) };
+        // --disable must be argv[1] to ignore curlrc. A rule means one literal URL, not a glob.
+        var built = new List<string> { "--disable", "--globoff", "-sS", "-o", "NUL", "-w", "%{http_code}", "--connect-timeout", "5", "--max-time", timeoutSeconds.ToString("0.###", CultureInfo.InvariantCulture) };
         if (!string.Equals(validated.Method, "GET", StringComparison.OrdinalIgnoreCase))
         {
             built.Add("-X"); built.Add(validated.Method);
@@ -724,5 +727,5 @@ public sealed class MergeNetworkProfilesAction : ActionBase
 /// <summary>ProcessRunner 兼容转义（PowerShell 单引号转义）。</summary>
 public static class ProcessRunnerCompat
 {
-    public static string EscapePs(string input) => input.Replace("'", "''");
+    public static string EscapePs(string? input) => PowerShellEscaping.EscapeSingleQuoted(input);
 }

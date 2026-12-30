@@ -39,6 +39,7 @@ internal sealed class DynamicRouteTaskMetadata
 public class RoutingManager
 {
     private static readonly string[] ValidAddressFamilies = { "IPv4", "IPv6" };
+    private static readonly char[] ForbiddenAliasChars = { '"', ';', '&', '|', '`', '$' };
     private const string DynamicTaskPrefix = "WinNetManager_DynamicRoute_";
     private const string DynamicDescriptionPrefix = "WinNetManager.DynamicRoute.v1:";
 
@@ -72,9 +73,12 @@ public class RoutingManager
         }
 
         string alias = route.InterfaceAlias?.Trim() ?? "";
-        if (string.IsNullOrWhiteSpace(alias) || ContainsControlChars(alias))
+        if (string.IsNullOrWhiteSpace(alias)
+            || ContainsControlChars(alias)
+            || WinNetManager.Core.PowerShellEscaping.ContainsUnicodeSingleQuoteDelimiter(alias)
+            || alias.IndexOfAny(ForbiddenAliasChars) >= 0)
         {
-            error = "接口别名不能为空，且不能包含控制字符。";
+            error = "接口别名不能为空，且不能包含控制字符、Unicode 引号或命令分隔符。";
             return false;
         }
         route.InterfaceAlias = alias;

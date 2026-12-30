@@ -508,6 +508,7 @@ public class EngineActionTests
     [Theory]
     [InlineData("http://example.com/ping")]
     [InlineData("https://example.com/hook?ok=1")]
+    [InlineData("https://example.com/hook?item[0]=a")]
     public async Task HttpRequestAction_ValidHttpAndHttps_EmitsProtoAndEndOfOptions(string validUrl)
     {
         using var fx = new EngineFixture();
@@ -518,7 +519,8 @@ public class EngineActionTests
 
         Assert.Single(fx.Shell.ExeCalls);
         string[] args = fx.Shell.ExeCalls[0];
-        Assert.True(args.Length >= 6);
+        Assert.Equal("--disable", args[0]);
+        Assert.Contains("--globoff", args[..^6]);
         Assert.Equal(new[] { "--proto", "=http,https", "--proto-redir", "=http,https", "--", validUrl }, args[^6..]);
         Assert.Contains("-X", args);
         Assert.Contains("POST", args);

@@ -100,12 +100,26 @@ public class FirewallManager
         }
 
         string display = rule.DisplayName?.Trim() ?? "";
-        if (string.IsNullOrWhiteSpace(display) || display.Any(char.IsControl) || display.IndexOfAny(new[] { '"', '\'', ';', '&', '|', '`', '$' }) >= 0)
+        if (string.IsNullOrWhiteSpace(display)
+            || display.Any(char.IsControl)
+            || WinNetManager.Core.PowerShellEscaping.ContainsUnicodeSingleQuoteDelimiter(display)
+            || display.IndexOfAny(new[] { '"', '\'', ';', '&', '|', '`', '$' }) >= 0)
         {
             error = "显示名称不能为空，且不能包含引号或命令分隔符。";
             return false;
         }
         rule.DisplayName = display;
+
+        string name = rule.Name?.Trim() ?? "";
+        if (!string.IsNullOrEmpty(name)
+            && (name.Any(char.IsControl)
+                || WinNetManager.Core.PowerShellEscaping.ContainsSingleQuoteDelimiter(name)
+                || name.IndexOfAny(new[] { '"', ';', '&', '|', '`', '$' }) >= 0))
+        {
+            error = "规则名称不能包含控制字符、引号或命令分隔符。";
+            return false;
+        }
+        rule.Name = name;
 
         string direction = (rule.Direction ?? "").Trim();
         if (!ValidDirections.Contains(direction, StringComparer.OrdinalIgnoreCase))
@@ -155,7 +169,9 @@ public class FirewallManager
 
         string alias = rule.InterfaceAlias?.Trim() ?? "";
         if (alias.Equals("Any", StringComparison.OrdinalIgnoreCase)) alias = "";
-        if (alias.Any(char.IsControl) || alias.IndexOfAny(new[] { '"', ';', '&', '|', '`' }) >= 0)
+        if (alias.Any(char.IsControl)
+            || WinNetManager.Core.PowerShellEscaping.ContainsUnicodeSingleQuoteDelimiter(alias)
+            || alias.IndexOfAny(new[] { '"', ';', '&', '|', '`', '$' }) >= 0)
         {
             error = "接口别名包含非法字符。";
             return false;
