@@ -7,21 +7,48 @@ namespace WinNetManager.Services;
 
 public class SourceReturnService
 {
-    private readonly RoutingManager _routes = new();
-    private readonly InterfaceMetricManager _metrics = new();
-    private readonly FirewallManager _firewall = new();
+    private readonly RoutingManager _routes;
+    private readonly InterfaceMetricManager _metrics;
+    private readonly FirewallManager _firewall;
+    private readonly Func<List<GatewayMetricInfo>> _getGatewayMetrics;
+    private readonly Func<List<NetworkAdapterInfo>> _getAdapters;
+
+    public SourceReturnService()
+        : this(new RoutingManager(), new InterfaceMetricManager(), new FirewallManager())
+    {
+    }
+
+    internal SourceReturnService(
+        RoutingManager routes,
+        InterfaceMetricManager? metrics = null,
+        FirewallManager? firewall = null,
+        Func<List<GatewayMetricInfo>>? getGatewayMetrics = null,
+        Func<List<NetworkAdapterInfo>>? getAdapters = null)
+    {
+        _routes = routes ?? new RoutingManager();
+        _metrics = metrics ?? new InterfaceMetricManager();
+        _firewall = firewall ?? new FirewallManager();
+        _getGatewayMetrics = getGatewayMetrics ?? (() => _metrics.GetGatewayMetrics());
+        _getAdapters = getAdapters ?? (() => new DhcpManager().GetAdapters());
+    }
 
     public List<ExistingDefaultRoute> GetExistingDefaults()
+        => GetExistingDefaults(GetPersistentRoutes());
+
+    public List<ExistingDefaultRoute> GetExistingDefaults(IReadOnlyList<RouteEntry> persistentRoutes)
     {
         var list = new List<ExistingDefaultRoute>();
-        foreach (var r in _routes.GetPersistentRoutes())
+        if (persistentRoutes != null)
         {
-            if (!SourceReturnPlanner.IsDefaultPrefix(r.DestinationPrefix, r.AddressFamily))
-                continue;
-            AddUnique(list, r.AddressFamily, r.DestinationPrefix, r.NextHop, r.InterfaceAlias, r.RouteMetric);
+            foreach (var r in persistentRoutes)
+            {
+                if (!SourceReturnPlanner.IsDefaultPrefix(r.DestinationPrefix, r.AddressFamily))
+                    continue;
+                AddUnique(list, r.AddressFamily, r.DestinationPrefix, r.NextHop, r.InterfaceAlias, r.RouteMetric);
+            }
         }
 
-        foreach (var g in _metrics.GetGatewayMetrics())
+        foreach (var g in _getGatewayMetrics())
         {
             string dest = g.AddressFamily == "IPv6" ? "::/0" : "0.0.0.0/0";
             AddUnique(list, g.AddressFamily, dest, g.NextHop, g.InterfaceAlias, g.RouteMetric);
@@ -34,7 +61,7 @@ public class SourceReturnService
 
     public List<NetInterface> GetInterfaces() => _routes.GetInterfaces();
 
-    public List<NetworkAdapterInfo> GetAdapters() => new DhcpManager().GetAdapters();
+    public List<NetworkAdapterInfo> GetAdapters() => _getAdapters();
 
     public (List<string> Successes, List<string> Errors) Apply(IReadOnlyList<SourceReturnAction> actions)
     {

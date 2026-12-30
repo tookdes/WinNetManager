@@ -59,6 +59,7 @@ public class ServiceAuditRegressionTests
     {
         Assert.Equal(65001, ProcessRunner.ResolveNativeConsoleEncoding(65001, 936).CodePage);
         Assert.Equal(936, ProcessRunner.ResolveNativeConsoleEncoding(null, 936).CodePage);
+        Assert.Equal(936, ProcessRunner.ResolveNativeConsoleEncoding(999999, 936).CodePage);
     }
 
     [Fact]

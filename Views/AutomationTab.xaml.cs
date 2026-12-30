@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -218,23 +219,29 @@ public partial class AutomationTab : UserControl
     private RuleRowViewModel? GetSelectedRow()
         => RuleGrid.SelectedItem as RuleRowViewModel;
 
-    private void SaveAndReload()
+    private bool TrySaveRules(IEnumerable<AutomationRule> rules)
     {
-        AutomationHost.RuleStore.Save(AutomationHost.Engine.GetRules());
+        try
+        {
+            AutomationHost.RuleStore.Save(rules);
+        }
+        catch (Exception ex)
+        {
+            CopyableMessageBox.Show($"保存失败：{ex.Message}", "错误", MessageBoxImage.Error);
+            return false;
+        }
         AutomationHost.Engine.ReloadRules();
         RefreshRules();
+        return true;
     }
 
-    /// <summary>把一条规则持久化（新增或按 Id 替换），再重新加载。</summary>
-    private void PersistAddOrReplace(AutomationRule rule)
+    private bool PersistAddOrReplace(AutomationRule rule)
     {
         var rules = AutomationHost.Engine.GetRules().ToList();
         int idx = rules.FindIndex(r => r.Id == rule.Id);
         if (idx >= 0) rules[idx] = rule;
         else rules.Add(rule);
-        AutomationHost.RuleStore.Save(rules);
-        AutomationHost.Engine.ReloadRules();
-        RefreshRules();
+        return TrySaveRules(rules);
     }
 
     private async void BtnEvaluate_Click(object sender, RoutedEventArgs e)
@@ -311,16 +318,17 @@ public partial class AutomationTab : UserControl
     {
         var row = GetSelectedRow();
         if (row == null) return;
-        row.Rule.Enabled = !row.Rule.Enabled;
-        SaveAndReload();
-        SetStatus($"规则「{row.Rule.Name}」已{(row.Rule.Enabled ? "启用" : "禁用")}。");
+        var edited = row.Rule.CopyForEdit();
+        edited.Enabled = !edited.Enabled;
+        if (!PersistAddOrReplace(edited)) return;
+        SetStatus($"规则「{edited.Name}」已{(edited.Enabled ? "启用" : "禁用")}。");
     }
 
     private void BtnNew_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new RuleEditorWindow(null) { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() != true || dlg.ResultRule == null) return;
-        PersistAddOrReplace(dlg.ResultRule);
+        if (!PersistAddOrReplace(dlg.ResultRule)) return;
         SetStatus("已保存新规则。");
     }
 
@@ -330,7 +338,7 @@ public partial class AutomationTab : UserControl
         if (dlg.ShowDialog() != true || dlg.ResultRule == null) return;
         var editor = new RuleEditorWindow(dlg.ResultRule) { Owner = Window.GetWindow(this) };
         if (editor.ShowDialog() != true || editor.ResultRule == null) return;
-        PersistAddOrReplace(editor.ResultRule);
+        if (!PersistAddOrReplace(editor.ResultRule)) return;
         SetStatus("已从模板创建规则（默认 dry-run + 禁用，请编辑确认后启用）。");
     }
 
@@ -343,7 +351,7 @@ public partial class AutomationTab : UserControl
         if (row == null) return;
         var dlg = new RuleEditorWindow(row.Rule) { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() != true || dlg.ResultRule == null) return;
-        PersistAddOrReplace(dlg.ResultRule);
+        if (!PersistAddOrReplace(dlg.ResultRule)) return;
         SetStatus($"已保存规则「{dlg.ResultRule.Name}」。");
     }
 
@@ -359,9 +367,7 @@ public partial class AutomationTab : UserControl
                 "确认删除", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         var rules = AutomationHost.RuleStore.Load();
         rules.RemoveAll(r => r.Id == row.Rule.Id);
-        AutomationHost.RuleStore.Save(rules);
-        AutomationHost.Engine.ReloadRules();
-        RefreshRules();
+        if (!TrySaveRules(rules)) return;
         SetStatus($"已删除规则「{row.Rule.Name}」。");
     }
 
@@ -378,6 +384,7 @@ public partial class AutomationTab : UserControl
         {
             var store = new JsonRuleStore(dlg.FileName);
             var imported = store.Load();
+            if (store.LastLoadFailed) throw new InvalidDataException("无法读取此规则文件或版本不受支持。");
             if (imported.Count == 0)
             {
                 CopyableMessageBox.Show("文件中没有可导入的规则。", "导入结果", MessageBoxImage.Information);
@@ -395,9 +402,7 @@ public partial class AutomationTab : UserControl
             }
             var existing = AutomationHost.RuleStore.Load();
             existing.AddRange(imported);
-            AutomationHost.RuleStore.Save(existing);
-            AutomationHost.Engine.ReloadRules();
-            RefreshRules();
+            if (!TrySaveRules(existing)) return;
             CopyableMessageBox.Show($"已导入 {n} 条规则（强制 dry-run + 禁用，需手动启用）。", "导入完成", MessageBoxImage.Information);
         }
         catch (Exception ex)

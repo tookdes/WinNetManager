@@ -29,9 +29,9 @@ public sealed class JsonRuleStore : IRuleStore
                 if (doc.RootElement.TryGetProperty("rules", out var rulesEl))
                 {
                     var rules = System.Text.Json.JsonSerializer.Deserialize<List<AutomationRule>>(rulesEl.GetRawText(), RuleJson.SerializerOptions);
-                    return rules ?? new List<AutomationRule>();
+                    return rules ?? throw new InvalidDataException("rules 不能为空值。");
                 }
-                return new List<AutomationRule>();
+                throw new InvalidDataException("缺少 rules 数组。");
             }
             catch (Exception)
             {
@@ -52,20 +52,17 @@ public sealed class JsonRuleStore : IRuleStore
     {
         lock (_ioLock)
         {
-            try
-            {
-                // 原文件损坏/版本过高时拒绝覆盖，避免静默清空用户规则
-                if (LastLoadFailed && File.Exists(_path)) return;
-                string? dir = Path.GetDirectoryName(_path);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                var payload = new { version = SupportedVersion, savedAt = DateTime.Now, rules = rules.ToList() };
-                string json = System.Text.Json.JsonSerializer.Serialize(payload, RuleJson.SerializerOptions);
-                // 原子写：先写临时文件再替换；锁保证同一 store 不会争用固定 .tmp。
-                string tmp = _path + ".tmp";
-                File.WriteAllText(tmp, json, new System.Text.UTF8Encoding(false));
-                File.Move(tmp, _path, overwrite: true);
-            }
-            catch { /* 写失败不致命 */ }
+            // 原文件损坏/版本过高时拒绝覆盖，避免静默清空用户规则
+            if (LastLoadFailed && File.Exists(_path))
+                throw new InvalidDataException("规则文件读取失败，为保护原文件未保存。");
+            string? dir = Path.GetDirectoryName(_path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var payload = new { version = SupportedVersion, savedAt = DateTime.Now, rules = rules.ToList() };
+            string json = System.Text.Json.JsonSerializer.Serialize(payload, RuleJson.SerializerOptions);
+            // 原子写：先写临时文件再替换；锁保证同一 store 不会争用固定 .tmp。
+            string tmp = _path + ".tmp";
+            File.WriteAllText(tmp, json, new System.Text.UTF8Encoding(false));
+            File.Move(tmp, _path, overwrite: true);
         }
     }
 }

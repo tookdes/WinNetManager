@@ -713,21 +713,7 @@ Get-NetFirewallRule -Enabled True -ErrorAction SilentlyContinue |
   ConvertTo-Csv -NoTypeInformation
 """, 30000),
 
-            ("07-firewall/block-rules-detail.txt", "收集启用的阻止规则及端口/地址/程序过滤器", """
-$rules = Get-NetFirewallRule -Enabled True -Action Block -ErrorAction SilentlyContinue
-foreach ($r in $rules) {
-  "===== $($r.DisplayName) ====="
-  $r | Select-Object Name,DisplayName,Direction,Action,Profile,InterfaceType,PolicyStoreSource | Format-List | Out-String -Width 4096
-  "----- Address Filter -----"
-  $r | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue | Format-List * | Out-String -Width 4096
-  "----- Port Filter -----"
-  $r | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue | Format-List * | Out-String -Width 4096
-  "----- Application Filter -----"
-  $r | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue |
-    Select-Object Program,Package |
-    Format-List * | Out-String -Width 4096
-}
-""", 30000),
+            ("07-firewall/block-rules-detail.txt", "收集启用的阻止规则及端口/地址/程序过滤器", BuildBlockRulesDetailScript(), 30000),
 
             ("06-proxy-vpn/network-provider-order.txt", "收集 Network Provider 顺序", """
 "=== Provider Order ==="
@@ -2841,6 +2827,31 @@ Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-NetworkProfile/Operat
         Directory.CreateDirectory(path);
         return path;
     }
+
+    internal static string BuildBlockRulesDetailScript() => FirewallManager.FilterJoinHelpers + "\n" + """
+$rules = @(Get-NetFirewallRule -Enabled True -Action Block -ErrorAction SilentlyContinue)
+if ($rules.Count -eq 0) { return }
+$addrById = New-WnmFilterIndex 'Get-NetFirewallAddressFilter'
+$portById = New-WnmFilterIndex 'Get-NetFirewallPortFilter'
+$appById = New-WnmFilterIndex 'Get-NetFirewallApplicationFilter'
+foreach ($r in $rules) {
+  $addr = Get-WnmFilterForRule $r $addrById 'Get-NetFirewallAddressFilter'
+  $port = Get-WnmFilterForRule $r $portById 'Get-NetFirewallPortFilter'
+  $app = Get-WnmFilterForRule $r $appById 'Get-NetFirewallApplicationFilter'
+  "===== $($r.DisplayName) ====="
+  $r | Select-Object Name,DisplayName,Direction,Action,Profile,InterfaceType,PolicyStoreSource | Format-List | Out-String -Width 4096
+  "----- Address Filter -----"
+  if ($addr) { $addr | Format-List * | Out-String -Width 4096 }
+  "----- Port Filter -----"
+  if ($port) { $port | Format-List * | Out-String -Width 4096 }
+  "----- Application Filter -----"
+  if ($app) {
+    $app |
+      Select-Object Program,Package |
+      Format-List * | Out-String -Width 4096
+  }
+}
+""";
 
     private static string EscapeTsv(string? value) =>
         (value ?? "").Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
