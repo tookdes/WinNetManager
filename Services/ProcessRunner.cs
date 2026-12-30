@@ -251,8 +251,7 @@ public static class ProcessRunner
 
     /// <summary>
     /// Escapes a string for safe use inside single quotes in PowerShell,
-    /// doubling all five PowerShell single-quote delimiters (U+0027, U+2018..U+201B)
-    /// and stripping control characters.
+    /// doubling all five PowerShell single-quote delimiters without changing other data.
     /// Returns the escaped string (without surrounding quotes).
     /// </summary>
     public static string EscapePsSingleQuoted(string? input)

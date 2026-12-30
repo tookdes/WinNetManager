@@ -37,8 +37,9 @@ public static class PowerShellEscaping
 
     /// <summary>
     /// Escapes a string for safe use inside PowerShell single quotes ('...').
-    /// Doubles all five PowerShell single-quote delimiters (U+0027, U+2018..U+201B)
-    /// and strips control characters. Returns the escaped string without surrounding quotes.
+    /// Doubles all five PowerShell single-quote delimiters (U+0027, U+2018..U+201B).
+    /// Other characters must be preserved: dropping any of them can silently select a
+    /// different adapter or firewall rule. Callers validate names separately.
     /// </summary>
     public static string EscapeSingleQuoted(string? input)
     {
@@ -47,9 +48,6 @@ public static class PowerShellEscaping
         var sb = new StringBuilder(input.Length);
         foreach (char c in input)
         {
-            if (char.IsControl(c))
-                continue;
-
             if (IsSingleQuoteDelimiter(c))
             {
                 sb.Append(c);

@@ -80,8 +80,22 @@ public class PowerShellEscapingTests
         Assert.Equal("", PowerShellEscaping.EscapeSingleQuoted(""));
 
         string withControls = "Ethernet\r\n\0\t (Lab) - 以太网 2";
-        Assert.Equal("Ethernet (Lab) - 以太网 2", ProcessRunner.EscapePsSingleQuoted(withControls));
-        Assert.Equal("Ethernet (Lab) - 以太网 2", ProcessRunnerCompat.EscapePs(withControls));
+        Assert.Equal(withControls, ProcessRunner.EscapePsSingleQuoted(withControls));
+        Assert.Equal(withControls, ProcessRunnerCompat.EscapePs(withControls));
+    }
+
+    [Fact]
+    public void EscapedBenignIdentifier_RoundTripsThroughWindowsPowerShell()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        // Read only: compare exact UTF-16 bytes, without invoking any networking cmdlet.
+        string name = "Lab 'O\u2018\u2019\u201A\u201B'\tA\r\nB";
+        string literal = "'" + PowerShellEscaping.EscapeSingleQuoted(name) + "'";
+        string script = "[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(" + literal + "))";
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode);
+        Assert.True(exitCode == 0, error);
+        Assert.Equal(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(name)), output.Trim());
     }
 
     [Theory]
