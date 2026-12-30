@@ -400,5 +400,5 @@ public sealed class MergeNetworkProfilesAction : ActionBase
 /// <summary>ProcessRunner 兼容转义（PowerShell 单引号转义）。</summary>
 public static class ProcessRunnerCompat
 {
-    public static string EscapePs(string input) => input.Replace("'", "''");
+    public static string EscapePs(string? input) => PowerShellEscaping.EscapeSingleQuoted(input);
 }
