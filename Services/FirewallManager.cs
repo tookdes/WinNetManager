@@ -20,18 +20,54 @@ public class FirewallManager
 
     public List<FirewallRuleInfo> GetInboundRules(bool winNetManagerOnly)
     {
-        var rules = new List<FirewallRuleInfo>();
+        string script = BuildGetInboundRulesScript(winNetManagerOnly);
+
+        string error;
+        int timeout = winNetManagerOnly ? 20000 : 60000;
+        string output = ProcessRunner.RunPowerShell(script, out error, timeout);
+        if (!string.IsNullOrEmpty(error) && !CI(error, "\u8b66\u544a") && !CI(error, "Warning") && !CI(error, "No MSFT_NetFirewallRule"))
+            return new List<FirewallRuleInfo>();
+
+        return ParseInboundRulesCsv(output);
+    }
+
+    // Fast path for NetSecurity providers that share InstanceID across a rule and its
+    // filters. The authoritative cross-class relationship is AssociatedNetFirewallRule.
+    // Never interpret a missing/ambiguous index key as an unrestricted firewall rule.
+    internal const string FilterJoinHelpers = """
+function New-WnmFilterIndex($command) {
+  $index = @{}
+  foreach ($f in @(& $command -ErrorAction SilentlyContinue)) {
+    $id = [string]$f.InstanceID
+    if (!$id) { continue }
+    if ($index.ContainsKey($id)) { $index[$id] = $null }
+    else { $index[$id] = $f }
+  }
+  return $index
+}
+function Get-WnmFilterForRule($rule, $index, $command) {
+  $id = [string]$rule.InstanceID
+  if ($id -and $null -ne $index[$id]) { return $index[$id] }
+  & $command -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue
+}
+""";
+
+    internal static string BuildGetInboundRulesScript(bool winNetManagerOnly)
+    {
         string filter = winNetManagerOnly
             ? "Get-NetFirewallRule -Direction Inbound -DisplayName 'WinNetManager_*' -ErrorAction SilentlyContinue"
             : "Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue";
 
-        string script =
+        return FilterJoinHelpers + "\n" +
             "$rules = @(" + filter + "); " +
             "if ($rules.Count -eq 0) { return }; " +
-            "foreach ($r in $rules) { " +
-            "  $port = $r | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue; " +
-            "  $iface = $r | Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue; " +
-            "  $addr = $r | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue; " +
+            "$portById = New-WnmFilterIndex 'Get-NetFirewallPortFilter'; " +
+            "$ifaceById = New-WnmFilterIndex 'Get-NetFirewallInterfaceFilter'; " +
+            "$addrById = New-WnmFilterIndex 'Get-NetFirewallAddressFilter'; " +
+            "$result = foreach ($r in $rules) { " +
+            "  $port = Get-WnmFilterForRule $r $portById 'Get-NetFirewallPortFilter'; " +
+            "  $iface = Get-WnmFilterForRule $r $ifaceById 'Get-NetFirewallInterfaceFilter'; " +
+            "  $addr = Get-WnmFilterForRule $r $addrById 'Get-NetFirewallAddressFilter'; " +
             "  $ifaces = @($iface.InterfaceAlias | Where-Object { $_ -and $_ -ne 'Any' }); " +
             "  $locals = @($addr.LocalAddress | Where-Object { $_ -and $_ -ne 'Any' }); " +
             "  [pscustomobject]@{ " +
@@ -46,13 +82,14 @@ public class FirewallManager
             "    InterfaceAlias = $ifaces -join ','; " +
             "    LocalAddress = $locals -join ',' " +
             "  } " +
-            "} | ConvertTo-Csv -NoTypeInformation";
+            "}; " +
+            "$result | ConvertTo-Csv -NoTypeInformation";
+    }
 
-        string error;
-        int timeout = winNetManagerOnly ? 20000 : 60000;
-        string output = ProcessRunner.RunPowerShell(script, out error, timeout);
-        if (!string.IsNullOrEmpty(error) && !CI(error, "\u8b66\u544a") && !CI(error, "Warning") && !CI(error, "No MSFT_NetFirewallRule"))
-            return rules;
+    internal static List<FirewallRuleInfo> ParseInboundRulesCsv(string output)
+    {
+        var rules = new List<FirewallRuleInfo>();
+        if (string.IsNullOrWhiteSpace(output)) return rules;
 
         var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
         if (lines.Length < 2) return rules;
@@ -100,12 +137,26 @@ public class FirewallManager
         }
 
         string display = rule.DisplayName?.Trim() ?? "";
-        if (string.IsNullOrWhiteSpace(display) || display.Any(char.IsControl) || display.IndexOfAny(new[] { '"', '\'', ';', '&', '|', '`', '$' }) >= 0)
+        if (string.IsNullOrWhiteSpace(display)
+            || display.Any(char.IsControl)
+            || WinNetManager.Core.PowerShellEscaping.ContainsUnicodeSingleQuoteDelimiter(display)
+            || display.IndexOfAny(new[] { '"', '\'', ';', '&', '|', '`', '$' }) >= 0)
         {
             error = "显示名称不能为空，且不能包含引号或命令分隔符。";
             return false;
         }
         rule.DisplayName = display;
+
+        string name = rule.Name?.Trim() ?? "";
+        if (!string.IsNullOrEmpty(name)
+            && (name.Any(char.IsControl)
+                || WinNetManager.Core.PowerShellEscaping.ContainsSingleQuoteDelimiter(name)
+                || name.IndexOfAny(new[] { '"', ';', '&', '|', '`', '$' }) >= 0))
+        {
+            error = "规则名称不能包含控制字符、引号或命令分隔符。";
+            return false;
+        }
+        rule.Name = name;
 
         string direction = (rule.Direction ?? "").Trim();
         if (!ValidDirections.Contains(direction, StringComparer.OrdinalIgnoreCase))
@@ -155,7 +206,9 @@ public class FirewallManager
 
         string alias = rule.InterfaceAlias?.Trim() ?? "";
         if (alias.Equals("Any", StringComparison.OrdinalIgnoreCase)) alias = "";
-        if (alias.Any(char.IsControl) || alias.IndexOfAny(new[] { '"', ';', '&', '|', '`' }) >= 0)
+        if (alias.Any(char.IsControl)
+            || WinNetManager.Core.PowerShellEscaping.ContainsUnicodeSingleQuoteDelimiter(alias)
+            || alias.IndexOfAny(new[] { '"', ';', '&', '|', '`', '$' }) >= 0)
         {
             error = "接口别名包含非法字符。";
             return false;

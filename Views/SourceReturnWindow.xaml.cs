@@ -51,10 +51,6 @@ public partial class SourceReturnWindow : Window
                 CopyableMessageBox.Show("加载网卡/路由失败：" + ex.Message, "错误", MessageBoxImage.Error, this);
             return;
         }
-        finally
-        {
-            BtnApply.IsEnabled = true;
-        }
 
         var aliases = _interfaces.Select(i => i.InterfaceAlias)
             .Where(a => !string.IsNullOrWhiteSpace(a))
@@ -78,6 +74,7 @@ public partial class SourceReturnWindow : Window
         TxtFirewallPorts.Text = "5555,8443,9443,11443,44301-44399,21114-21119";
         PrefillFromSelection();
         RefreshPreview();
+        BtnApply.IsEnabled = true;
     }
 
     private void CmbInterface_SelectionChanged(object sender, SelectionChangedEventArgs e)

@@ -351,6 +351,49 @@ public class DynamicRouteTests
         }
     }
 
+    [Theory]
+    [InlineData("IPv5")]
+    [InlineData("IPv4 IPv6")]
+    public void UnknownAddressFamilyIsRejectedBeforeRunningAnyProcess(string family)
+    {
+        var manager = new RoutingManager(
+            (string _, out string err, out int code, int _) => throw new InvalidOperationException("unexpected shell"),
+            (string _, string _, out string err, out int code, int _) => throw new InvalidOperationException("unexpected process"));
+
+        Assert.Throws<ArgumentException>(() => manager.GetPersistentRoutes(family));
+        Assert.Throws<ArgumentException>(() => RoutingManager.BuildPersistentRoutesQueryScript(family));
+    }
+
+    [Theory]
+    [InlineData(null, "IPv4", true)]
+    [InlineData(" ipv4 ", "IPv4", true)]
+    [InlineData(" ipV6 ", "IPv6", false)]
+    public void BatchedScriptRunsWithOnlySyntheticCmdlets(string? family, string expectedFamily, bool expectTask)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        // Shadow both native cmdlets: this test reads and changes no OS routes or scheduled tasks.
+        const string fakes = @"
+function Get-NetRoute {
+    [CmdletBinding()] param([string]$AddressFamily = 'IPv4', [string]$PolicyStore)
+    [pscustomobject]@{ AddressFamily=$AddressFamily; DestinationPrefix='test'; NextHop='127.0.0.1'; InterfaceAlias='test'; InterfaceIndex=1; RouteMetric=2 }
+}
+function Get-ScheduledTask {
+    [CmdletBinding()] param([string]$TaskName)
+    [pscustomobject]@{ TaskName='fixture'; TaskPath='/'; Description='fixture'; Settings=@{Enabled=$false} }
+}
+";
+        string output = ProcessRunner.RunPowerShell(fakes + RoutingManager.BuildPersistentRoutesQueryScript(family), out string error, out int exitCode, 20000);
+        Assert.True(exitCode == 0, error);
+        Assert.True(RoutingManager.TryParseBatchedPersistentRoutesJson(output, out var snapshot), output);
+        Assert.Equal(expectedFamily, Assert.Single(snapshot.PersistentRoutes).AddressFamily);
+        Assert.True(snapshot.DynamicTasksQuerySucceeded);
+        Assert.Equal(expectTask ? 1 : 0, snapshot.ActiveIpv4Routes.Count);
+        if (expectTask)
+            Assert.False(Assert.Single(snapshot.DynamicTasks).Enabled);
+        else
+            Assert.Empty(snapshot.DynamicTasks);
+    }
+
     [Fact]
     public void GetPersistentRoutes_Ipv6_SkipsDynamicTasksAndActiveIpv4Queries()
     {
@@ -395,7 +438,7 @@ public class DynamicRouteTests
                 return "";
             });
 
-        var routes = manager.GetPersistentRoutes("IPv6");
+        var routes = manager.GetPersistentRoutes("  ipv6  ");
 
         Assert.Equal(1, psCalls);
         Assert.Equal(0, nativeCalls);

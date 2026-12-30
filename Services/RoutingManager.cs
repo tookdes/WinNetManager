@@ -67,6 +67,7 @@ internal delegate string NativeProcessRunner(string fileName, string arguments, 
 public class RoutingManager
 {
     private static readonly string[] ValidAddressFamilies = { "IPv4", "IPv6" };
+    private static readonly char[] ForbiddenAliasChars = { '"', ';', '&', '|', '`', '$' };
     private const string DynamicTaskPrefix = "WinNetManager_DynamicRoute_";
     private const string DynamicDescriptionPrefix = "WinNetManager.DynamicRoute.v1:";
 
@@ -120,9 +121,12 @@ public class RoutingManager
         }
 
         string alias = route.InterfaceAlias?.Trim() ?? "";
-        if (string.IsNullOrWhiteSpace(alias) || ContainsControlChars(alias))
+        if (string.IsNullOrWhiteSpace(alias)
+            || ContainsControlChars(alias)
+            || WinNetManager.Core.PowerShellEscaping.ContainsUnicodeSingleQuoteDelimiter(alias)
+            || alias.IndexOfAny(ForbiddenAliasChars) >= 0)
         {
-            error = "接口别名不能为空，且不能包含控制字符。";
+            error = "接口别名不能为空，且不能包含控制字符、Unicode 引号或命令分隔符。";
             return false;
         }
         route.InterfaceAlias = alias;
@@ -215,6 +219,7 @@ public class RoutingManager
 
     public List<RouteEntry> GetPersistentRoutes(string? addressFamily = null)
     {
+        addressFamily = NormalizeQueryFamily(addressFamily);
         bool includeDynamic = ShouldIncludeDynamicRoutes(addressFamily);
         string script = BuildPersistentRoutesQueryScript(addressFamily);
 
@@ -273,21 +278,21 @@ public class RoutingManager
         => string.IsNullOrWhiteSpace(addressFamily) ||
            addressFamily.Trim().Equals("IPv4", StringComparison.OrdinalIgnoreCase);
 
+    private static string? NormalizeQueryFamily(string? addressFamily)
+    {
+        if (string.IsNullOrWhiteSpace(addressFamily))
+            return null;
+
+        return ValidAddressFamilies.FirstOrDefault(f =>
+            string.Equals(f, addressFamily.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException("地址族只能是 IPv4 或 IPv6。", nameof(addressFamily));
+    }
+
     internal static string BuildPersistentRoutesQueryScript(string? addressFamily)
     {
-        string normalizedFamily = string.IsNullOrWhiteSpace(addressFamily)
-            ? ""
-            : addressFamily.Trim().Equals("IPv6", StringComparison.OrdinalIgnoreCase)
-                ? "IPv6"
-                : addressFamily.Trim().Equals("IPv4", StringComparison.OrdinalIgnoreCase)
-                    ? "IPv4"
-                    : ProcessRunner.EscapePsSingleQuoted(addressFamily.Trim());
-
-        string familyFilter = string.IsNullOrEmpty(normalizedFamily)
-            ? ""
-            : $" -AddressFamily {normalizedFamily}";
-
-        bool includeDynamic = ShouldIncludeDynamicRoutes(addressFamily);
+        string? normalizedFamily = NormalizeQueryFamily(addressFamily);
+        string familyFilter = normalizedFamily is null ? "" : $" -AddressFamily {normalizedFamily}";
+        bool includeDynamic = ShouldIncludeDynamicRoutes(normalizedFamily);
 
         var sb = new StringBuilder();
         sb.Append("$persistent = @(); $policyStoreInvalid = $false; ");
