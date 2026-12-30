@@ -25,19 +25,14 @@ public class FirewallBulkFilterTests
         Assert.Contains("if ($rules.Count -eq 0) { return }", script, StringComparison.Ordinal);
 
         Assert.Equal(1, CountOccurrences(script, "Get-NetFirewallRule"));
-        Assert.Equal(1, CountOccurrences(script, "Get-NetFirewallPortFilter"));
-        Assert.Equal(1, CountOccurrences(script, "Get-NetFirewallInterfaceFilter"));
-        Assert.Equal(1, CountOccurrences(script, "Get-NetFirewallAddressFilter"));
-
-        Assert.Contains("Get-NetFirewallPortFilter -ErrorAction SilentlyContinue", script, StringComparison.Ordinal);
-        Assert.Contains("Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue", script, StringComparison.Ordinal);
-        Assert.Contains("Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue", script, StringComparison.Ordinal);
+        Assert.Equal(1, CountOccurrences(script, "New-WnmFilterIndex 'Get-NetFirewallPortFilter'"));
+        Assert.Equal(1, CountOccurrences(script, "New-WnmFilterIndex 'Get-NetFirewallInterfaceFilter'"));
+        Assert.Equal(1, CountOccurrences(script, "New-WnmFilterIndex 'Get-NetFirewallAddressFilter'"));
 
         Assert.Contains("$f.InstanceID", script, StringComparison.Ordinal);
-        Assert.Contains("$r.InstanceID", script, StringComparison.Ordinal);
+        Assert.Contains("$rule.InstanceID", script, StringComparison.Ordinal);
 
         Assert.DoesNotMatch(PerRuleFilterPipeRegex, script);
-        AssertNoFilterCmdletInsideRuleLoop(script);
 
         Assert.Contains("ConvertTo-Csv -NoTypeInformation", script, StringComparison.Ordinal);
         foreach (string column in new[]
@@ -116,19 +111,14 @@ public class FirewallBulkFilterTests
         Assert.Contains("if ($rules.Count -eq 0) { return }", script, StringComparison.Ordinal);
 
         Assert.Equal(1, CountOccurrences(script, "Get-NetFirewallRule"));
-        Assert.Equal(1, CountOccurrences(script, "Get-NetFirewallAddressFilter"));
-        Assert.Equal(1, CountOccurrences(script, "Get-NetFirewallPortFilter"));
-        Assert.Equal(1, CountOccurrences(script, "Get-NetFirewallApplicationFilter"));
-
-        Assert.Contains("Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue", script, StringComparison.Ordinal);
-        Assert.Contains("Get-NetFirewallPortFilter -ErrorAction SilentlyContinue", script, StringComparison.Ordinal);
-        Assert.Contains("Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue", script, StringComparison.Ordinal);
+        Assert.Equal(1, CountOccurrences(script, "New-WnmFilterIndex 'Get-NetFirewallAddressFilter'"));
+        Assert.Equal(1, CountOccurrences(script, "New-WnmFilterIndex 'Get-NetFirewallPortFilter'"));
+        Assert.Equal(1, CountOccurrences(script, "New-WnmFilterIndex 'Get-NetFirewallApplicationFilter'"));
 
         Assert.Contains("$f.InstanceID", script, StringComparison.Ordinal);
-        Assert.Contains("$r.InstanceID", script, StringComparison.Ordinal);
+        Assert.Contains("$rule.InstanceID", script, StringComparison.Ordinal);
 
         Assert.DoesNotMatch(PerRuleFilterPipeRegex, script);
-        AssertNoFilterCmdletInsideRuleLoop(script);
 
         Assert.Contains("===== $($r.DisplayName) =====", script, StringComparison.Ordinal);
         Assert.Contains("Select-Object Name,DisplayName,Direction,Action,Profile,InterfaceType,PolicyStoreSource | Format-List | Out-String -Width 4096", script, StringComparison.Ordinal);
@@ -136,6 +126,66 @@ public class FirewallBulkFilterTests
         Assert.Contains("----- Port Filter -----", script, StringComparison.Ordinal);
         Assert.Contains("----- Application Filter -----", script, StringComparison.Ordinal);
         Assert.Contains("Select-Object Program,Package", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Join_UsesBulkForUniqueKeys_AndAssociationForAmbiguousOrMissingKeys()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var script = FirewallManager.FilterJoinHelpers + "\n" + """
+$ErrorActionPreference = 'Stop'
+$script:bulk = 0
+$script:associated = 0
+function Get-TestFilter {
+  [CmdletBinding()]param($AssociatedNetFirewallRule)
+  if ($null -ne $AssociatedNetFirewallRule) {
+    $script:associated++
+    return [pscustomobject]@{ Value = $AssociatedNetFirewallRule.Expected }
+  }
+  $script:bulk++
+  foreach ($pair in @('OK:tcp', 'DUP:first', 'DUP:second', 'DUP:third')) {
+    $parts = $pair.Split(':')
+    [pscustomobject]@{ InstanceID = $parts[0]; Value = $parts[1] }
+  }
+}
+$index = New-WnmFilterIndex 'Get-TestFilter'
+foreach ($id in @('OK', 'DUP', 'MISSING', '')) {
+  $expected = if ($id -eq 'OK') { 'tcp' } else { "associated-$id" }
+  $rule = [pscustomobject]@{ InstanceID = $id; Expected = $expected }
+  $filter = Get-WnmFilterForRule $rule $index 'Get-TestFilter'
+  if ($filter.Value -ne $expected) { throw "unexpected filter for '$id'" }
+}
+if ($bulk -ne 1 -or $associated -ne 3) { throw 'wrong lookup counts' }
+'OK'
+""";
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode);
+        Assert.True(exitCode == 0 && output.Trim() == "OK", error);
+    }
+
+    [Fact]
+    public void WindowsCi_BulkLookupsAgreeWithNetSecurityAssociations()
+    {
+        if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true") return;
+        // Read only. Never add/enable/disable a firewall rule on the runner.
+        var script = FirewallManager.FilterJoinHelpers + "\n" + """
+$ErrorActionPreference = 'Stop'
+$sample = @(Get-NetFirewallRule -Direction Inbound -ErrorAction Stop | Select-Object -First 5)
+if (!$sample.Count) { throw 'No inbound rule found for the NetSecurity provider test.' }
+foreach ($cmd in @('Get-NetFirewallPortFilter','Get-NetFirewallInterfaceFilter','Get-NetFirewallAddressFilter','Get-NetFirewallApplicationFilter')) {
+  $index = New-WnmFilterIndex $cmd
+  foreach ($rule in $sample) {
+    $want = & $cmd -AssociatedNetFirewallRule $rule -ErrorAction Stop
+    $got = Get-WnmFilterForRule $rule $index $cmd
+    if ($null -eq $got -or $null -eq $want) { throw "${cmd}: missing filter" }
+    foreach ($prop in @('InstanceID','LocalPort','Protocol','LocalAddress','InterfaceAlias','Program','Package')) {
+      if ((@($want.$prop) -join '|') -ne (@($got.$prop) -join '|')) { throw "$cmd $prop mismatch" }
+    }
+  }
+}
+'OK'
+""";
+        string output = ProcessRunner.RunPowerShell(script, out string error, out int exitCode, 90000);
+        Assert.True(exitCode == 0 && output.Trim() == "OK", error);
     }
 
     private static int CountOccurrences(string source, string needle)
@@ -148,16 +198,5 @@ public class FirewallBulkFilterTests
             idx += needle.Length;
         }
         return count;
-    }
-
-    private static void AssertNoFilterCmdletInsideRuleLoop(string script)
-    {
-        int loopIndex = script.IndexOf("foreach ($r in $rules)", StringComparison.OrdinalIgnoreCase);
-        Assert.True(loopIndex >= 0, "Expected foreach ($r in $rules) loop in script.");
-
-        string loopSection = script[loopIndex..];
-        Assert.DoesNotMatch(
-            new Regex(@"Get-NetFirewall\w*Filter", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-            loopSection);
     }
 }

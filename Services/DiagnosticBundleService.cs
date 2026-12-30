@@ -2828,26 +2828,16 @@ Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-NetworkProfile/Operat
         return path;
     }
 
-    internal static string BuildBlockRulesDetailScript() => """
+    internal static string BuildBlockRulesDetailScript() => FirewallManager.FilterJoinHelpers + "\n" + """
 $rules = @(Get-NetFirewallRule -Enabled True -Action Block -ErrorAction SilentlyContinue)
 if ($rules.Count -eq 0) { return }
-$addrById = @{}
-foreach ($f in @(Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue)) {
-  if ($f -and $f.InstanceID) { $addrById[$f.InstanceID] = $f }
-}
-$portById = @{}
-foreach ($f in @(Get-NetFirewallPortFilter -ErrorAction SilentlyContinue)) {
-  if ($f -and $f.InstanceID) { $portById[$f.InstanceID] = $f }
-}
-$appById = @{}
-foreach ($f in @(Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue)) {
-  if ($f -and $f.InstanceID) { $appById[$f.InstanceID] = $f }
-}
+$addrById = New-WnmFilterIndex 'Get-NetFirewallAddressFilter'
+$portById = New-WnmFilterIndex 'Get-NetFirewallPortFilter'
+$appById = New-WnmFilterIndex 'Get-NetFirewallApplicationFilter'
 foreach ($r in $rules) {
-  $id = $r.InstanceID
-  $addr = if ($id) { $addrById[$id] } else { $null }
-  $port = if ($id) { $portById[$id] } else { $null }
-  $app = if ($id) { $appById[$id] } else { $null }
+  $addr = Get-WnmFilterForRule $r $addrById 'Get-NetFirewallAddressFilter'
+  $port = Get-WnmFilterForRule $r $portById 'Get-NetFirewallPortFilter'
+  $app = Get-WnmFilterForRule $r $appById 'Get-NetFirewallApplicationFilter'
   "===== $($r.DisplayName) ====="
   $r | Select-Object Name,DisplayName,Direction,Action,Profile,InterfaceType,PolicyStoreSource | Format-List | Out-String -Width 4096
   "----- Address Filter -----"

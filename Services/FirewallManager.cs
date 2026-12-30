@@ -31,23 +31,43 @@ public class FirewallManager
         return ParseInboundRulesCsv(output);
     }
 
+    // Fast path for NetSecurity providers that share InstanceID across a rule and its
+    // filters. The authoritative cross-class relationship is AssociatedNetFirewallRule.
+    // Never interpret a missing/ambiguous index key as an unrestricted firewall rule.
+    internal const string FilterJoinHelpers = """
+function New-WnmFilterIndex($command) {
+  $index = @{}
+  foreach ($f in @(& $command -ErrorAction SilentlyContinue)) {
+    $id = [string]$f.InstanceID
+    if (!$id) { continue }
+    if ($index.ContainsKey($id)) { $index[$id] = $null }
+    else { $index[$id] = $f }
+  }
+  return $index
+}
+function Get-WnmFilterForRule($rule, $index, $command) {
+  $id = [string]$rule.InstanceID
+  if ($id -and $null -ne $index[$id]) { return $index[$id] }
+  & $command -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue
+}
+""";
+
     internal static string BuildGetInboundRulesScript(bool winNetManagerOnly)
     {
         string filter = winNetManagerOnly
             ? "Get-NetFirewallRule -Direction Inbound -DisplayName 'WinNetManager_*' -ErrorAction SilentlyContinue"
             : "Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue";
 
-        return
+        return FilterJoinHelpers + "\n" +
             "$rules = @(" + filter + "); " +
             "if ($rules.Count -eq 0) { return }; " +
-            "$portById = @{}; foreach ($f in @(Get-NetFirewallPortFilter -ErrorAction SilentlyContinue)) { if ($f -and $f.InstanceID) { $portById[$f.InstanceID] = $f } }; " +
-            "$ifaceById = @{}; foreach ($f in @(Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)) { if ($f -and $f.InstanceID) { $ifaceById[$f.InstanceID] = $f } }; " +
-            "$addrById = @{}; foreach ($f in @(Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue)) { if ($f -and $f.InstanceID) { $addrById[$f.InstanceID] = $f } }; " +
+            "$portById = New-WnmFilterIndex 'Get-NetFirewallPortFilter'; " +
+            "$ifaceById = New-WnmFilterIndex 'Get-NetFirewallInterfaceFilter'; " +
+            "$addrById = New-WnmFilterIndex 'Get-NetFirewallAddressFilter'; " +
             "$result = foreach ($r in $rules) { " +
-            "  $id = $r.InstanceID; " +
-            "  $port = if ($id) { $portById[$id] } else { $null }; " +
-            "  $iface = if ($id) { $ifaceById[$id] } else { $null }; " +
-            "  $addr = if ($id) { $addrById[$id] } else { $null }; " +
+            "  $port = Get-WnmFilterForRule $r $portById 'Get-NetFirewallPortFilter'; " +
+            "  $iface = Get-WnmFilterForRule $r $ifaceById 'Get-NetFirewallInterfaceFilter'; " +
+            "  $addr = Get-WnmFilterForRule $r $addrById 'Get-NetFirewallAddressFilter'; " +
             "  $ifaces = @($iface.InterfaceAlias | Where-Object { $_ -and $_ -ne 'Any' }); " +
             "  $locals = @($addr.LocalAddress | Where-Object { $_ -and $_ -ne 'Any' }); " +
             "  [pscustomobject]@{ " +
