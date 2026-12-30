@@ -250,14 +250,13 @@ public static class ProcessRunner
     }
 
     /// <summary>
-    /// Escapes a string for safe use inside single quotes in PowerShell.
+    /// Escapes a string for safe use inside single quotes in PowerShell,
+    /// doubling all five PowerShell single-quote delimiters (U+0027, U+2018..U+201B)
+    /// and stripping control characters.
     /// Returns the escaped string (without surrounding quotes).
     /// </summary>
     public static string EscapePsSingleQuoted(string? input)
-    {
-        if (string.IsNullOrEmpty(input)) return "";
-        return input.Replace("'", "''");
-    }
+        => WinNetManager.Core.PowerShellEscaping.EscapeSingleQuoted(input);
 
     /// <summary>
     /// Cleans PowerShell CLIXML error output into readable text.
