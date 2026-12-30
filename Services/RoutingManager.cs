@@ -35,6 +35,34 @@ internal sealed class DynamicRouteTaskMetadata
     public string RouteMetric { get; set; } = "1";
 }
 
+internal sealed class ActiveIpv4RouteSnapshot
+{
+    public string InterfaceAlias { get; set; } = "";
+    public string DestinationPrefix { get; set; } = "";
+    public string NextHop { get; set; } = "";
+    public int RouteMetric { get; set; } = int.MaxValue;
+}
+
+internal sealed class BatchedDynamicTaskSnapshot
+{
+    public string TaskName { get; set; } = "";
+    public string TaskPath { get; set; } = "";
+    public string Description { get; set; } = "";
+    public bool Enabled { get; set; } = true;
+}
+
+internal sealed class BatchedPersistentRoutesSnapshot
+{
+    public bool PolicyStoreInvalid { get; set; }
+    public bool DynamicTasksQuerySucceeded { get; set; }
+    public List<RouteEntry> PersistentRoutes { get; set; } = new();
+    public List<ActiveIpv4RouteSnapshot> ActiveIpv4Routes { get; set; } = new();
+    public List<BatchedDynamicTaskSnapshot> DynamicTasks { get; set; } = new();
+}
+
+internal delegate string PowerShellRunner(string script, out string error, out int exitCode, int timeoutMs);
+internal delegate string NativeProcessRunner(string fileName, string arguments, out string error, out int exitCode, int timeoutMs);
+
 
 public class RoutingManager
 {
@@ -43,8 +71,28 @@ public class RoutingManager
     private const string DynamicTaskPrefix = "WinNetManager_DynamicRoute_";
     private const string DynamicDescriptionPrefix = "WinNetManager.DynamicRoute.v1:";
 
+    private readonly PowerShellRunner _runPowerShell;
+    private readonly NativeProcessRunner _runNative;
+
+    public RoutingManager()
+        : this(DefaultRunPowerShell, DefaultRunNative)
+    {
+    }
+
+    internal RoutingManager(PowerShellRunner runPowerShell, NativeProcessRunner? runNative = null)
+    {
+        _runPowerShell = runPowerShell ?? DefaultRunPowerShell;
+        _runNative = runNative ?? DefaultRunNative;
+    }
+
+    private static string DefaultRunPowerShell(string script, out string error, out int exitCode, int timeoutMs)
+        => ProcessRunner.RunPowerShell(script, out error, out exitCode, timeoutMs);
+
+    private static string DefaultRunNative(string fileName, string arguments, out string error, out int exitCode, int timeoutMs)
+        => ProcessRunner.RunNative(fileName, arguments, out error, out exitCode, timeoutMs);
+
     private string RunPowerShell(string script, out string error, int timeoutMs = 30000)
-        => ProcessRunner.RunPowerShell(script, out error, timeoutMs);
+        => _runPowerShell(script, out error, out _, timeoutMs);
 
     public static bool ValidateRoute(RouteEntry route, out string error)
     {
@@ -171,53 +219,284 @@ public class RoutingManager
 
     public List<RouteEntry> GetPersistentRoutes(string? addressFamily = null)
     {
-        var routes = new List<RouteEntry>();
+        addressFamily = NormalizeQueryFamily(addressFamily);
+        bool includeDynamic = ShouldIncludeDynamicRoutes(addressFamily);
+        string script = BuildPersistentRoutesQueryScript(addressFamily);
 
-        string familyFilter = string.IsNullOrEmpty(addressFamily)
-            ? ""
-            : $" -AddressFamily {addressFamily}";
-
-        string script =
-            $"Get-NetRoute{familyFilter} -PolicyStore PersistentStore | " +
-            "Select-Object AddressFamily,DestinationPrefix,NextHop,InterfaceAlias,InterfaceIndex,RouteMetric | " +
-            "ConvertTo-Csv -NoTypeInformation";
-
-        string error;
-        string output = RunPowerShell(script, out error);
+        string output = RunPowerShell(script, out string error);
 
         // -PolicyStore 可能不支持，fallback 到注册表
-        if (!string.IsNullOrEmpty(error) && (ContainsIgnoreCase(error, "Invalid parameter") || ContainsIgnoreCase(error, "参数无效")))
-            return MergeDynamicManagedRoutes(GetPersistentRoutesViaRoutePrint(addressFamily), addressFamily);
+        bool policyStoreInvalidFromError = !string.IsNullOrEmpty(error) &&
+            (ContainsIgnoreCase(error, "Invalid parameter") || ContainsIgnoreCase(error, "参数无效"));
 
-        var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        if (lines.Length < 2) return MergeDynamicManagedRoutes(routes, addressFamily);
-
-        string[] headers = ParseCsvLine(lines[0]);
-        int idxFamily = Array.IndexOf(headers, "AddressFamily");
-        int idxPrefix = Array.IndexOf(headers, "DestinationPrefix");
-        int idxNextHop = Array.IndexOf(headers, "NextHop");
-        int idxAlias = Array.IndexOf(headers, "InterfaceAlias");
-        int idxIndex = Array.IndexOf(headers, "InterfaceIndex");
-        int idxMetric = Array.IndexOf(headers, "RouteMetric");
-
-        for (int i = 1; i < lines.Length; i++)
+        if (TryParseBatchedPersistentRoutesJson(output, out var snapshot))
         {
-            string[] values = ParseCsvLine(lines[i]);
-            if (values.Length < Math.Max(idxPrefix, Math.Max(idxNextHop, idxAlias)) + 1) continue;
-
-            routes.Add(new RouteEntry
+            if (policyStoreInvalidFromError || snapshot.PolicyStoreInvalid)
             {
-                AddressFamily = idxFamily >= 0 && idxFamily < values.Length ? values[idxFamily] : "",
-                DestinationPrefix = idxPrefix >= 0 && idxPrefix < values.Length ? values[idxPrefix] : "",
-                NextHop = idxNextHop >= 0 && idxNextHop < values.Length ? values[idxNextHop] : "",
-                InterfaceAlias = idxAlias >= 0 && idxAlias < values.Length ? values[idxAlias] : "",
-                InterfaceIndex = idxIndex >= 0 && idxIndex < values.Length ? values[idxIndex] : "",
-                RouteMetric = idxMetric >= 0 && idxMetric < values.Length ? values[idxMetric] : "",
-                Store = "PersistentStore"
-            });
+                var fallbackRoutes = GetPersistentRoutesViaRoutePrint(addressFamily);
+                if (!includeDynamic)
+                    return fallbackRoutes;
+
+                var fallbackActiveIndex = BuildActiveIpv4RouteIndex(snapshot.ActiveIpv4Routes);
+                if (snapshot.DynamicTasksQuerySucceeded)
+                {
+                    var managed = BuildDynamicRoutesFromSnapshots(snapshot.DynamicTasks, fallbackActiveIndex);
+                    return MergeDynamicManagedRoutes(fallbackRoutes, managed, addressFamily);
+                }
+
+                return MergeDynamicManagedRoutesViaFallback(fallbackRoutes, addressFamily, fallbackActiveIndex);
+            }
+
+            if (!includeDynamic)
+                return snapshot.PersistentRoutes;
+
+            var activeIndex = BuildActiveIpv4RouteIndex(snapshot.ActiveIpv4Routes);
+            if (snapshot.DynamicTasksQuerySucceeded)
+            {
+                var managed = BuildDynamicRoutesFromSnapshots(snapshot.DynamicTasks, activeIndex);
+                return MergeDynamicManagedRoutes(snapshot.PersistentRoutes, managed, addressFamily);
+            }
+
+            return MergeDynamicManagedRoutesViaFallback(snapshot.PersistentRoutes, addressFamily, activeIndex);
         }
 
-        return MergeDynamicManagedRoutes(routes, addressFamily);
+        if (policyStoreInvalidFromError)
+        {
+            var fallbackRoutes = GetPersistentRoutesViaRoutePrint(addressFamily);
+            return includeDynamic
+                ? MergeDynamicManagedRoutesViaFallback(fallbackRoutes, addressFamily, activeIndex: null)
+                : fallbackRoutes;
+        }
+
+        var routes = new List<RouteEntry>();
+        return includeDynamic
+            ? MergeDynamicManagedRoutesViaFallback(routes, addressFamily, activeIndex: null)
+            : routes;
+    }
+
+    internal static bool ShouldIncludeDynamicRoutes(string? addressFamily)
+        => string.IsNullOrWhiteSpace(addressFamily) ||
+           addressFamily.Trim().Equals("IPv4", StringComparison.OrdinalIgnoreCase);
+
+    private static string? NormalizeQueryFamily(string? addressFamily)
+    {
+        if (string.IsNullOrWhiteSpace(addressFamily))
+            return null;
+
+        return ValidAddressFamilies.FirstOrDefault(f =>
+            string.Equals(f, addressFamily.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException("地址族只能是 IPv4 或 IPv6。", nameof(addressFamily));
+    }
+
+    internal static string BuildPersistentRoutesQueryScript(string? addressFamily)
+    {
+        string? normalizedFamily = NormalizeQueryFamily(addressFamily);
+        string familyFilter = normalizedFamily is null ? "" : $" -AddressFamily {normalizedFamily}";
+        bool includeDynamic = ShouldIncludeDynamicRoutes(normalizedFamily);
+
+        var sb = new StringBuilder();
+        sb.Append("$persistent = @(); $policyStoreInvalid = $false; ");
+        sb.Append($"try {{ $persistent = @(Get-NetRoute{familyFilter} -PolicyStore PersistentStore -ErrorAction Stop | ForEach-Object {{ ");
+        sb.Append("[PSCustomObject]@{ ");
+        sb.Append("AddressFamily = \"$($_.AddressFamily)\"; ");
+        sb.Append("DestinationPrefix = \"$($_.DestinationPrefix)\"; ");
+        sb.Append("NextHop = \"$($_.NextHop)\"; ");
+        sb.Append("InterfaceAlias = \"$($_.InterfaceAlias)\"; ");
+        sb.Append("InterfaceIndex = \"$($_.InterfaceIndex)\"; ");
+        sb.Append("RouteMetric = \"$($_.RouteMetric)\" ");
+        sb.Append("} }) } catch { ");
+        sb.Append("$msg = $_.Exception.Message; ");
+        sb.Append("if ($msg -match 'Invalid parameter|参数无效') { $policyStoreInvalid = $true } ");
+        sb.Append("}; ");
+
+        if (!includeDynamic)
+        {
+            sb.Append("[PSCustomObject]@{ ");
+            sb.Append("PolicyStoreInvalid = $policyStoreInvalid; ");
+            sb.Append("DynamicTasksQuerySucceeded = $true; ");
+            sb.Append("PersistentRoutes = $persistent; ");
+            sb.Append("ActiveIpv4Routes = @(); ");
+            sb.Append("DynamicTasks = @() ");
+            sb.Append("} | ConvertTo-Json -Depth 4 -Compress");
+            return sb.ToString();
+        }
+
+        sb.Append("$activeIpv4 = @(); ");
+        sb.Append("try { $activeIpv4 = @(Get-NetRoute -PolicyStore ActiveStore -AddressFamily IPv4 -ErrorAction SilentlyContinue | ");
+        sb.Append("Where-Object { $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | ForEach-Object { ");
+        sb.Append("[PSCustomObject]@{ ");
+        sb.Append("InterfaceAlias = \"$($_.InterfaceAlias)\"; ");
+        sb.Append("DestinationPrefix = \"$($_.DestinationPrefix)\"; ");
+        sb.Append("NextHop = \"$($_.NextHop)\"; ");
+        sb.Append("RouteMetric = \"$($_.RouteMetric)\" ");
+        sb.Append("} }) } catch { }; ");
+
+        sb.Append("$tasks = @(); $tasksOk = $false; ");
+        sb.Append("if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) { ");
+        sb.Append($"try {{ $tasks = @(Get-ScheduledTask -TaskName '{DynamicTaskPrefix}*' -ErrorAction Stop | ForEach-Object {{ ");
+        sb.Append("[PSCustomObject]@{ ");
+        sb.Append("TaskName = \"$($_.TaskName)\"; ");
+        sb.Append("TaskPath = \"$($_.TaskPath)\"; ");
+        sb.Append("Description = \"$($_.Description)\"; ");
+        sb.Append("Enabled = if ($_.Settings -and $null -ne $_.Settings.Enabled) { [bool]$_.Settings.Enabled } else { $true } ");
+        sb.Append("} }); $tasksOk = $true } catch { ");
+        sb.Append("$cat = if ($_.CategoryInfo) { $_.CategoryInfo.Category.ToString() } else { '' }; ");
+        sb.Append("$fqid = \"$($_.FullyQualifiedErrorId)\"; ");
+        sb.Append("if ($cat -eq 'ObjectNotFound' -or $fqid -match 'ObjectNotFound|CmdletizationQuery_NotFound') { $tasksOk = $true } ");
+        sb.Append("} }; ");
+
+        sb.Append("[PSCustomObject]@{ ");
+        sb.Append("PolicyStoreInvalid = $policyStoreInvalid; ");
+        sb.Append("DynamicTasksQuerySucceeded = $tasksOk; ");
+        sb.Append("PersistentRoutes = $persistent; ");
+        sb.Append("ActiveIpv4Routes = $activeIpv4; ");
+        sb.Append("DynamicTasks = $tasks ");
+        sb.Append("} | ConvertTo-Json -Depth 4 -Compress");
+
+        return sb.ToString();
+    }
+
+    internal static bool TryParseBatchedPersistentRoutesJson(string output, out BatchedPersistentRoutesSnapshot snapshot)
+    {
+        snapshot = new BatchedPersistentRoutesSnapshot();
+        if (string.IsNullOrWhiteSpace(output))
+            return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(output.Trim());
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+
+            snapshot.PolicyStoreInvalid = GetBoolProperty(root, "PolicyStoreInvalid", defaultValue: false);
+            snapshot.DynamicTasksQuerySucceeded = GetBoolProperty(root, "DynamicTasksQuerySucceeded", defaultValue: false);
+
+            foreach (var item in EnumerateArrayOrSingle(root, "PersistentRoutes"))
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                snapshot.PersistentRoutes.Add(new RouteEntry
+                {
+                    AddressFamily = NormalizeAddressFamily(GetStringProperty(item, "AddressFamily")),
+                    DestinationPrefix = GetStringProperty(item, "DestinationPrefix"),
+                    NextHop = GetStringProperty(item, "NextHop"),
+                    InterfaceAlias = GetStringProperty(item, "InterfaceAlias"),
+                    InterfaceIndex = GetStringProperty(item, "InterfaceIndex"),
+                    RouteMetric = GetStringProperty(item, "RouteMetric"),
+                    Store = "PersistentStore"
+                });
+            }
+
+            foreach (var item in EnumerateArrayOrSingle(root, "ActiveIpv4Routes"))
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                string metricRaw = GetStringProperty(item, "RouteMetric");
+                snapshot.ActiveIpv4Routes.Add(new ActiveIpv4RouteSnapshot
+                {
+                    InterfaceAlias = GetStringProperty(item, "InterfaceAlias"),
+                    DestinationPrefix = GetStringProperty(item, "DestinationPrefix"),
+                    NextHop = GetStringProperty(item, "NextHop"),
+                    RouteMetric = int.TryParse(metricRaw, out int metric) ? metric : int.MaxValue
+                });
+            }
+
+            foreach (var item in EnumerateArrayOrSingle(root, "DynamicTasks"))
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                snapshot.DynamicTasks.Add(new BatchedDynamicTaskSnapshot
+                {
+                    TaskName = GetStringProperty(item, "TaskName"),
+                    TaskPath = GetStringProperty(item, "TaskPath"),
+                    Description = GetStringProperty(item, "Description"),
+                    Enabled = GetBoolProperty(item, "Enabled", defaultValue: true)
+                });
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static IEnumerable<JsonElement> EnumerateArrayOrSingle(JsonElement parent, string propertyName)
+    {
+        if (!TryGetPropertyIgnoreCase(parent, propertyName, out var prop))
+            yield break;
+
+        if (prop.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in prop.EnumerateArray())
+                yield return item;
+        }
+        else if (prop.ValueKind == JsonValueKind.Object)
+        {
+            yield return prop;
+        }
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string propertyName, out JsonElement value)
+    {
+        if (element.TryGetProperty(propertyName, out value))
+            return true;
+
+        foreach (var prop in element.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static string GetStringProperty(JsonElement element, string propertyName)
+    {
+        if (!TryGetPropertyIgnoreCase(element, propertyName, out var prop))
+            return "";
+
+        return prop.ValueKind switch
+        {
+            JsonValueKind.String => prop.GetString() ?? "",
+            JsonValueKind.Number => prop.GetRawText(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            _ => ""
+        };
+    }
+
+    private static bool GetBoolProperty(JsonElement element, string propertyName, bool defaultValue)
+    {
+        if (!TryGetPropertyIgnoreCase(element, propertyName, out var prop))
+            return defaultValue;
+
+        return prop.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.String => !string.Equals(prop.GetString(), "false", StringComparison.OrdinalIgnoreCase),
+            _ => defaultValue
+        };
+    }
+
+    private static string NormalizeAddressFamily(string raw)
+    {
+        string trimmed = raw?.Trim() ?? "";
+        if (trimmed == "2" || trimmed.Equals("IPv4", StringComparison.OrdinalIgnoreCase))
+            return "IPv4";
+        if (trimmed == "23" || trimmed.Equals("IPv6", StringComparison.OrdinalIgnoreCase))
+            return "IPv6";
+        return trimmed;
     }
 
     /// <summary>
@@ -313,12 +592,113 @@ public class RoutingManager
     }
 
 
-    private List<RouteEntry> MergeDynamicManagedRoutes(List<RouteEntry> routes, string? addressFamily)
+    private static Dictionary<string, List<ActiveIpv4RouteSnapshot>> BuildActiveIpv4RouteIndex(
+        IEnumerable<ActiveIpv4RouteSnapshot> activeRoutes)
+    {
+        var index = new Dictionary<string, List<ActiveIpv4RouteSnapshot>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var route in activeRoutes)
+        {
+            string alias = route.InterfaceAlias?.Trim() ?? "";
+            string hopRaw = route.NextHop?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(alias) ||
+                string.IsNullOrWhiteSpace(hopRaw) ||
+                hopRaw == "0.0.0.0")
+                continue;
+
+            if (!IPAddress.TryParse(hopRaw, out var hopIp) ||
+                hopIp.AddressFamily != AddressFamily.InterNetwork)
+                continue;
+
+            if (!index.TryGetValue(alias, out var list))
+            {
+                list = new List<ActiveIpv4RouteSnapshot>();
+                index[alias] = list;
+            }
+
+            list.Add(new ActiveIpv4RouteSnapshot
+            {
+                InterfaceAlias = alias,
+                DestinationPrefix = route.DestinationPrefix?.Trim() ?? "",
+                NextHop = hopIp.ToString(),
+                RouteMetric = route.RouteMetric
+            });
+        }
+
+        return index;
+    }
+
+    private static string SelectLowestMetricNextHop(
+        Dictionary<string, List<ActiveIpv4RouteSnapshot>> activeIndex,
+        string interfaceAlias,
+        string destinationPrefix)
+    {
+        if (string.IsNullOrWhiteSpace(interfaceAlias) || string.IsNullOrWhiteSpace(destinationPrefix))
+            return "";
+
+        if (!activeIndex.TryGetValue(interfaceAlias.Trim(), out var routes))
+            return "";
+
+        ActiveIpv4RouteSnapshot? best = null;
+        foreach (var route in routes)
+        {
+            if (!string.Equals(route.DestinationPrefix, destinationPrefix.Trim(), StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (best == null || route.RouteMetric < best.RouteMetric)
+                best = route;
+        }
+
+        return best?.NextHop ?? "";
+    }
+
+    private static List<RouteEntry> BuildDynamicRoutesFromSnapshots(
+        IEnumerable<BatchedDynamicTaskSnapshot> tasks,
+        Dictionary<string, List<ActiveIpv4RouteSnapshot>> activeIndex)
+    {
+        var routes = new List<RouteEntry>();
+        foreach (var task in tasks)
+        {
+            DynamicRouteTaskMetadata? metadata = ParseDynamicTaskDescription(task.Description);
+            if (metadata == null || metadata.Version != 1)
+                continue;
+
+            string currentGateway = SelectLowestMetricNextHop(activeIndex, metadata.InterfaceAlias, "0.0.0.0/0");
+            string installedHop = SelectLowestMetricNextHop(activeIndex, metadata.InterfaceAlias, metadata.DestinationPrefix);
+
+            routes.Add(new RouteEntry
+            {
+                AddressFamily = metadata.AddressFamily,
+                DestinationPrefix = metadata.DestinationPrefix,
+                NextHop = installedHop,
+                InterfaceAlias = metadata.InterfaceAlias,
+                RouteMetric = metadata.RouteMetric,
+                Store = "DynamicTask",
+                IsDynamicGateway = true,
+                DynamicCurrentGateway = currentGateway,
+                DynamicTaskStatus = task.Enabled ? "已注册/启用" : "已注册/禁用"
+            });
+        }
+
+        return routes;
+    }
+
+    private List<RouteEntry> MergeDynamicManagedRoutesViaFallback(
+        List<RouteEntry> routes,
+        string? addressFamily,
+        Dictionary<string, List<ActiveIpv4RouteSnapshot>>? activeIndex)
     {
         List<RouteEntry> managed;
-        try { managed = GetDynamicManagedRoutes(); }
+        try { managed = GetDynamicManagedRoutesViaSchtasks(activeIndex); }
         catch { return routes; }
 
+        return MergeDynamicManagedRoutes(routes, managed, addressFamily);
+    }
+
+    private static List<RouteEntry> MergeDynamicManagedRoutes(
+        List<RouteEntry> routes,
+        List<RouteEntry> managed,
+        string? addressFamily)
+    {
         foreach (var dynamicRoute in managed)
         {
             if (!string.IsNullOrWhiteSpace(addressFamily) &&
@@ -347,10 +727,11 @@ public class RoutingManager
         return routes;
     }
 
-    private List<RouteEntry> GetDynamicManagedRoutes()
+    private List<RouteEntry> GetDynamicManagedRoutesViaSchtasks(
+        Dictionary<string, List<ActiveIpv4RouteSnapshot>>? activeIndex)
     {
         var routes = new List<RouteEntry>();
-        string output = ProcessRunner.RunNative(
+        string output = _runNative(
             "schtasks.exe",
             "/Query /FO CSV /NH",
             out _,
@@ -374,7 +755,7 @@ public class RoutingManager
             if (!leafName.StartsWith(DynamicTaskPrefix, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            string xml = ProcessRunner.RunNative(
+            string xml = _runNative(
                 "schtasks.exe",
                 $"/Query /TN \"{taskPath.Replace("\"", "")}\" /XML",
                 out _,
@@ -384,15 +765,16 @@ public class RoutingManager
             if (xmlExit != 0 || string.IsNullOrWhiteSpace(xml))
                 continue;
 
-            DynamicRouteTaskMetadata? metadata = ParseDynamicTaskMetadata(xml);
+            var (metadata, enabled) = ParseDynamicTaskXml(xml);
             if (metadata == null || metadata.Version != 1)
                 continue;
 
-            bool enabled = ParseTaskEnabled(xml);
-            string currentGateway = GetCurrentDefaultGateway(metadata.InterfaceAlias);
-            string installedHop = GetInstalledDynamicRouteNextHop(
-                metadata.InterfaceAlias,
-                metadata.DestinationPrefix);
+            string currentGateway = activeIndex != null
+                ? SelectLowestMetricNextHop(activeIndex, metadata.InterfaceAlias, "0.0.0.0/0")
+                : GetCurrentDefaultGateway(metadata.InterfaceAlias);
+            string installedHop = activeIndex != null
+                ? SelectLowestMetricNextHop(activeIndex, metadata.InterfaceAlias, metadata.DestinationPrefix)
+                : GetInstalledDynamicRouteNextHop(metadata.InterfaceAlias, metadata.DestinationPrefix);
 
             routes.Add(new RouteEntry
             {
@@ -411,16 +793,14 @@ public class RoutingManager
         return routes;
     }
 
-    private static DynamicRouteTaskMetadata? ParseDynamicTaskMetadata(string xml)
+    internal static DynamicRouteTaskMetadata? ParseDynamicTaskDescription(string? description)
     {
+        if (string.IsNullOrWhiteSpace(description) ||
+            !description.StartsWith(DynamicDescriptionPrefix, StringComparison.Ordinal))
+            return null;
+
         try
         {
-            var doc = XDocument.Parse(xml);
-            XNamespace ns = doc.Root?.Name.Namespace ?? XNamespace.None;
-            string description = doc.Descendants(ns + "Description").FirstOrDefault()?.Value ?? "";
-            if (!description.StartsWith(DynamicDescriptionPrefix, StringComparison.Ordinal))
-                return null;
-
             string payload = description[DynamicDescriptionPrefix.Length..];
             byte[] jsonBytes = Convert.FromBase64String(payload);
             return JsonSerializer.Deserialize<DynamicRouteTaskMetadata>(
@@ -432,21 +812,27 @@ public class RoutingManager
         }
     }
 
-    private static bool ParseTaskEnabled(string xml)
+    internal static (DynamicRouteTaskMetadata? Metadata, bool Enabled) ParseDynamicTaskXml(string xml)
     {
         try
         {
             var doc = XDocument.Parse(xml);
             XNamespace ns = doc.Root?.Name.Namespace ?? XNamespace.None;
-            string? enabled = doc.Root?
+            string description = doc.Descendants(ns + "Description").FirstOrDefault()?.Value ?? "";
+            DynamicRouteTaskMetadata? metadata = ParseDynamicTaskDescription(description);
+            if (metadata == null)
+                return (null, true);
+
+            string? enabledValue = doc.Root?
                 .Element(ns + "Settings")?
                 .Element(ns + "Enabled")?
                 .Value;
-            return !string.Equals(enabled, "false", StringComparison.OrdinalIgnoreCase);
+            bool enabled = !string.Equals(enabledValue, "false", StringComparison.OrdinalIgnoreCase);
+            return (metadata, enabled);
         }
         catch
         {
-            return true;
+            return (null, true);
         }
     }
 
