@@ -1,5 +1,6 @@
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using WinNetManager.Models;
 using WinNetManager.Services;
 using Xunit;
@@ -166,6 +167,366 @@ public class DynamicRouteTests
         Assert.Equal("13.8.16.1", restored[0].NextHop);
 
         Assert.Equal(2, new WinNetConfig().Version);
+    }
+
+    [Fact]
+    public void GetPersistentRoutes_BatchedJson_SelectsLowestMetricGatewayAndNextHopAndPreservesFields()
+    {
+        var mergedDynamic = DynamicRoute("以太网 2", "10.0.0.0/8");
+        mergedDynamic.RouteMetric = "15";
+
+        var taskOnlyDisabled = DynamicRoute("Wi-Fi", "172.16.0.0/12");
+        taskOnlyDisabled.RouteMetric = "30";
+
+        string payload = JsonSerializer.Serialize(new
+        {
+            PolicyStoreInvalid = false,
+            DynamicTasksQuerySucceeded = true,
+            PersistentRoutes = new object[]
+            {
+                new
+                {
+                    AddressFamily = 2,
+                    DestinationPrefix = "10.0.0.0/8",
+                    NextHop = "192.168.10.1",
+                    InterfaceAlias = "以太网 2",
+                    InterfaceIndex = 12,
+                    RouteMetric = 50
+                },
+                new
+                {
+                    AddressFamily = 23,
+                    DestinationPrefix = "2001:db8::/32",
+                    NextHop = "fe80::1",
+                    InterfaceAlias = "以太网 2",
+                    InterfaceIndex = 12,
+                    RouteMetric = 25
+                }
+            },
+            ActiveIpv4Routes = new object[]
+            {
+                new { InterfaceAlias = "以太网 2", DestinationPrefix = "0.0.0.0/0", NextHop = "0.0.0.0", RouteMetric = 1 },
+                new { InterfaceAlias = "以太网 2", DestinationPrefix = "0.0.0.0/0", NextHop = "", RouteMetric = 1 },
+                new { InterfaceAlias = "以太网 2", DestinationPrefix = "0.0.0.0/0", NextHop = "192.168.10.254", RouteMetric = 35 },
+                new { InterfaceAlias = "以太网 2", DestinationPrefix = "0.0.0.0/0", NextHop = "192.168.10.1", RouteMetric = 10 },
+                new { InterfaceAlias = "wi-fi", DestinationPrefix = "0.0.0.0/0", NextHop = "10.20.0.254", RouteMetric = 40 },
+                new { InterfaceAlias = "WI-FI", DestinationPrefix = "0.0.0.0/0", NextHop = "10.20.0.1", RouteMetric = 5 },
+                new { InterfaceAlias = "wi-fi", DestinationPrefix = "172.16.0.0/12", NextHop = "10.20.0.99", RouteMetric = 50 },
+                new { InterfaceAlias = "Wi-Fi", DestinationPrefix = "172.16.0.0/12", NextHop = "10.20.0.1", RouteMetric = 12 }
+            },
+            DynamicTasks = new object[]
+            {
+                new
+                {
+                    TaskName = mergedDynamic.DynamicTriggerTaskName,
+                    TaskPath = "\\",
+                    Description = EncodeDynamicDescription(mergedDynamic),
+                    Enabled = true
+                },
+                new
+                {
+                    TaskName = taskOnlyDisabled.DynamicTriggerTaskName,
+                    TaskPath = "\\",
+                    Description = EncodeDynamicDescription(taskOnlyDisabled),
+                    Enabled = false
+                }
+            }
+        });
+
+        int psCalls = 0;
+        int nativeCalls = 0;
+        var manager = new RoutingManager(
+            (string _, out string err, out int code, int _) =>
+            {
+                psCalls++;
+                err = "";
+                code = 0;
+                return payload;
+            },
+            (string _, string _, out string err, out int code, int _) =>
+            {
+                nativeCalls++;
+                err = "";
+                code = 0;
+                return "";
+            });
+
+        var routes = manager.GetPersistentRoutes();
+
+        Assert.Equal(1, psCalls);
+        Assert.Equal(0, nativeCalls);
+        Assert.Equal(3, routes.Count);
+
+        var merged = Assert.Single(routes, r => r.DestinationPrefix == "10.0.0.0/8");
+        Assert.Equal("IPv4", merged.AddressFamily);
+        Assert.True(merged.IsDynamicGateway);
+        Assert.Equal("DynamicTask+PersistentStore", merged.Store);
+        Assert.Equal("192.168.10.1", merged.DynamicCurrentGateway);
+        Assert.Equal("192.168.10.1", merged.NextHop);
+        Assert.Equal("15", merged.RouteMetric);
+        Assert.Equal("已注册/启用", merged.DynamicTaskStatus);
+
+        var taskOnly = Assert.Single(routes, r => r.DestinationPrefix == "172.16.0.0/12");
+        Assert.Equal("IPv4", taskOnly.AddressFamily);
+        Assert.True(taskOnly.IsDynamicGateway);
+        Assert.Equal("DynamicTask", taskOnly.Store);
+        Assert.Equal("10.20.0.1", taskOnly.DynamicCurrentGateway);
+        Assert.Equal("10.20.0.1", taskOnly.NextHop);
+        Assert.Equal("30", taskOnly.RouteMetric);
+        Assert.Equal("已注册/禁用", taskOnly.DynamicTaskStatus);
+
+        var v6 = Assert.Single(routes, r => r.AddressFamily == "IPv6");
+        Assert.Equal("PersistentStore", v6.Store);
+        Assert.False(v6.IsDynamicGateway);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(10)]
+    public void GetPersistentRoutes_UsesConstantSingleSubprocessAcrossDynamicRouteCounts(int dynamicRouteCount)
+    {
+        var activeRoutes = new List<object>();
+        var dynamicTasks = new List<object>();
+        for (int i = 0; i < dynamicRouteCount; i++)
+        {
+            string alias = $"Ethernet {i + 1}";
+            string prefix = $"10.{i}.0.0/16";
+            string gw = $"192.168.{i + 1}.1";
+            var route = DynamicRoute(alias, prefix);
+            dynamicTasks.Add(new
+            {
+                TaskName = route.DynamicTriggerTaskName,
+                TaskPath = "\\",
+                Description = EncodeDynamicDescription(route),
+                Enabled = true
+            });
+            activeRoutes.Add(new { InterfaceAlias = alias, DestinationPrefix = "0.0.0.0/0", NextHop = gw, RouteMetric = 10 });
+            activeRoutes.Add(new { InterfaceAlias = alias, DestinationPrefix = prefix, NextHop = gw, RouteMetric = 25 });
+        }
+
+        string payload = JsonSerializer.Serialize(new
+        {
+            PolicyStoreInvalid = false,
+            DynamicTasksQuerySucceeded = true,
+            PersistentRoutes = Array.Empty<object>(),
+            ActiveIpv4Routes = activeRoutes,
+            DynamicTasks = dynamicTasks
+        });
+
+        int psCalls = 0;
+        int nativeCalls = 0;
+        var manager = new RoutingManager(
+            (string _, out string err, out int code, int _) =>
+            {
+                psCalls++;
+                err = "";
+                code = 0;
+                return payload;
+            },
+            (string _, string _, out string err, out int code, int _) =>
+            {
+                nativeCalls++;
+                err = "";
+                code = 0;
+                return "";
+            });
+
+        var routes = manager.GetPersistentRoutes();
+
+        Assert.Equal(1, psCalls);
+        Assert.Equal(0, nativeCalls);
+        Assert.Equal(dynamicRouteCount, routes.Count);
+        for (int i = 0; i < dynamicRouteCount; i++)
+        {
+            string gw = $"192.168.{i + 1}.1";
+            Assert.Contains(routes, r =>
+                r.IsDynamicGateway &&
+                r.InterfaceAlias == $"Ethernet {i + 1}" &&
+                r.DestinationPrefix == $"10.{i}.0.0/16" &&
+                r.DynamicCurrentGateway == gw &&
+                r.NextHop == gw &&
+                r.DynamicTaskStatus == "已注册/启用");
+        }
+    }
+
+    [Fact]
+    public void GetPersistentRoutes_Ipv6_SkipsDynamicTasksAndActiveIpv4Queries()
+    {
+        string capturedScript = "";
+        int psCalls = 0;
+        int nativeCalls = 0;
+
+        string payload = JsonSerializer.Serialize(new
+        {
+            PolicyStoreInvalid = false,
+            DynamicTasksQuerySucceeded = true,
+            PersistentRoutes = new object[]
+            {
+                new
+                {
+                    AddressFamily = "IPv6",
+                    DestinationPrefix = "::/0",
+                    NextHop = "fe80::1",
+                    InterfaceAlias = "Ethernet",
+                    InterfaceIndex = "4",
+                    RouteMetric = "500"
+                }
+            },
+            ActiveIpv4Routes = Array.Empty<object>(),
+            DynamicTasks = Array.Empty<object>()
+        });
+
+        var manager = new RoutingManager(
+            (string script, out string err, out int code, int _) =>
+            {
+                psCalls++;
+                capturedScript = script;
+                err = "";
+                code = 0;
+                return payload;
+            },
+            (string _, string _, out string err, out int code, int _) =>
+            {
+                nativeCalls++;
+                err = "";
+                code = 0;
+                return "";
+            });
+
+        var routes = manager.GetPersistentRoutes("IPv6");
+
+        Assert.Equal(1, psCalls);
+        Assert.Equal(0, nativeCalls);
+        Assert.Contains("-AddressFamily IPv6", capturedScript, StringComparison.Ordinal);
+        Assert.DoesNotContain("ActiveStore", capturedScript, StringComparison.Ordinal);
+        Assert.DoesNotContain("Get-ScheduledTask", capturedScript, StringComparison.Ordinal);
+        var only = Assert.Single(routes);
+        Assert.Equal("IPv6", only.AddressFamily);
+        Assert.Equal("::/0", only.DestinationPrefix);
+    }
+
+    [Fact]
+    public void GetPersistentRoutes_WhenGetScheduledTaskUnavailable_FallsBackToSchtasksAndReusesActiveSnapshot()
+    {
+        var route = DynamicRoute("Ethernet", "10.50.0.0/16");
+        string taskXml = RoutingManager.BuildDynamicTaskXml(route).ToString();
+
+        string payload = JsonSerializer.Serialize(new
+        {
+            PolicyStoreInvalid = false,
+            DynamicTasksQuerySucceeded = false,
+            PersistentRoutes = Array.Empty<object>(),
+            ActiveIpv4Routes = new object[]
+            {
+                new { InterfaceAlias = "Ethernet", DestinationPrefix = "0.0.0.0/0", NextHop = "192.168.50.1", RouteMetric = 5 },
+                new { InterfaceAlias = "Ethernet", DestinationPrefix = "10.50.0.0/16", NextHop = "192.168.50.1", RouteMetric = 25 }
+            },
+            DynamicTasks = Array.Empty<object>()
+        });
+
+        int psCalls = 0;
+        int schtasksCalls = 0;
+        var manager = new RoutingManager(
+            (string _, out string err, out int code, int _) =>
+            {
+                psCalls++;
+                err = "";
+                code = 0;
+                return payload;
+            },
+            (string fileName, string arguments, out string err, out int code, int _) =>
+            {
+                schtasksCalls++;
+                err = "";
+                code = 0;
+                if (arguments.Contains("/FO CSV", StringComparison.Ordinal))
+                    return $"\"\\{route.DynamicTriggerTaskName}\",\"N/A\",\"Ready\"";
+                return taskXml;
+            });
+
+        var routes = manager.GetPersistentRoutes();
+
+        Assert.Equal(1, psCalls);
+        Assert.Equal(2, schtasksCalls);
+        var discovered = Assert.Single(routes);
+        Assert.True(discovered.IsDynamicGateway);
+        Assert.Equal("192.168.50.1", discovered.DynamicCurrentGateway);
+        Assert.Equal("192.168.50.1", discovered.NextHop);
+        Assert.Equal("已注册/启用", discovered.DynamicTaskStatus);
+    }
+
+    [Fact]
+    public void SourceReturnService_GetExistingDefaults_ReusesProvidedPersistentRoutesWithoutSecondQuery()
+    {
+        string payload = JsonSerializer.Serialize(new
+        {
+            PolicyStoreInvalid = false,
+            DynamicTasksQuerySucceeded = true,
+            PersistentRoutes = new object[]
+            {
+                new
+                {
+                    AddressFamily = "IPv4",
+                    DestinationPrefix = "0.0.0.0/0",
+                    NextHop = "192.168.189.1",
+                    InterfaceAlias = "2.5G",
+                    InterfaceIndex = "7",
+                    RouteMetric = "500"
+                },
+                new
+                {
+                    AddressFamily = "IPv4",
+                    DestinationPrefix = "10.0.0.0/8",
+                    NextHop = "192.168.189.1",
+                    InterfaceAlias = "2.5G",
+                    InterfaceIndex = "7",
+                    RouteMetric = "20"
+                }
+            },
+            ActiveIpv4Routes = Array.Empty<object>(),
+            DynamicTasks = Array.Empty<object>()
+        });
+
+        int psCalls = 0;
+        var routing = new RoutingManager(
+            (string _, out string err, out int code, int _) =>
+            {
+                psCalls++;
+                err = "";
+                code = 0;
+                return payload;
+            });
+
+        var service = new SourceReturnService(
+            routing,
+            getGatewayMetrics: () => new List<GatewayMetricInfo>(),
+            getAdapters: () => new List<NetworkAdapterInfo>());
+
+        var persistent = service.GetPersistentRoutes();
+        var defaults = service.GetExistingDefaults(persistent);
+
+        Assert.Equal(1, psCalls);
+        Assert.Equal(2, persistent.Count);
+        var def = Assert.Single(defaults);
+        Assert.Equal("0.0.0.0/0", def.DestinationPrefix);
+        Assert.Equal("192.168.189.1", def.NextHop);
+        Assert.Equal("2.5G", def.InterfaceAlias);
+    }
+
+    private static string EncodeDynamicDescription(RouteEntry route)
+    {
+        var metadata = new DynamicRouteTaskMetadata
+        {
+            Version = 1,
+            AddressFamily = route.AddressFamily,
+            DestinationPrefix = route.DestinationPrefix,
+            InterfaceAlias = route.InterfaceAlias,
+            RouteMetric = route.RouteMetric
+        };
+        string json = JsonSerializer.Serialize(metadata);
+        return "WinNetManager.DynamicRoute.v1:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
     }
 
     private static RouteEntry DynamicRoute(string alias, string prefix) =>

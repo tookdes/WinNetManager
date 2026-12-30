@@ -19,22 +19,41 @@ public partial class SourceReturnWindow : Window
     public SourceReturnWindow(string? preferredAlias = null)
     {
         InitializeComponent();
-        Loaded += (_, _) => LoadData(preferredAlias);
+        Loaded += async (_, _) => await LoadDataAsync(preferredAlias);
     }
 
-    private void LoadData(string? preferredAlias)
+    private async Task LoadDataAsync(string? preferredAlias)
     {
+        BtnApply.IsEnabled = false;
+        TxtPreview.Text = "正在加载网卡与路由信息...";
         try
         {
-            _interfaces = _service.GetInterfaces();
-            _existing = _service.GetExistingDefaults();
-            _persistent = _service.GetPersistentRoutes();
-            _adapters = _service.GetAdapters();
+            var (interfaces, persistent, existing, adapters) = await Task.Run(() =>
+            {
+                var ifaces = _service.GetInterfaces();
+                var routes = _service.GetPersistentRoutes();
+                var defaults = _service.GetExistingDefaults(routes);
+                var adps = _service.GetAdapters();
+                return (ifaces, routes, defaults, adps);
+            });
+
+            if (!IsLoaded)
+                return;
+
+            _interfaces = interfaces;
+            _persistent = persistent;
+            _existing = existing;
+            _adapters = adapters;
         }
         catch (Exception ex)
         {
-            CopyableMessageBox.Show("加载网卡/路由失败：" + ex.Message, "错误", MessageBoxImage.Error, this);
+            if (IsLoaded)
+                CopyableMessageBox.Show("加载网卡/路由失败：" + ex.Message, "错误", MessageBoxImage.Error, this);
             return;
+        }
+        finally
+        {
+            BtnApply.IsEnabled = true;
         }
 
         var aliases = _interfaces.Select(i => i.InterfaceAlias)
