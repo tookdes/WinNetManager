@@ -20,18 +20,34 @@ public class FirewallManager
 
     public List<FirewallRuleInfo> GetInboundRules(bool winNetManagerOnly)
     {
-        var rules = new List<FirewallRuleInfo>();
+        string script = BuildGetInboundRulesScript(winNetManagerOnly);
+
+        string error;
+        int timeout = winNetManagerOnly ? 20000 : 60000;
+        string output = ProcessRunner.RunPowerShell(script, out error, timeout);
+        if (!string.IsNullOrEmpty(error) && !CI(error, "\u8b66\u544a") && !CI(error, "Warning") && !CI(error, "No MSFT_NetFirewallRule"))
+            return new List<FirewallRuleInfo>();
+
+        return ParseInboundRulesCsv(output);
+    }
+
+    internal static string BuildGetInboundRulesScript(bool winNetManagerOnly)
+    {
         string filter = winNetManagerOnly
             ? "Get-NetFirewallRule -Direction Inbound -DisplayName 'WinNetManager_*' -ErrorAction SilentlyContinue"
             : "Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue";
 
-        string script =
+        return
             "$rules = @(" + filter + "); " +
             "if ($rules.Count -eq 0) { return }; " +
-            "foreach ($r in $rules) { " +
-            "  $port = $r | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue; " +
-            "  $iface = $r | Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue; " +
-            "  $addr = $r | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue; " +
+            "$portById = @{}; foreach ($f in @(Get-NetFirewallPortFilter -ErrorAction SilentlyContinue)) { if ($f -and $f.InstanceID) { $portById[$f.InstanceID] = $f } }; " +
+            "$ifaceById = @{}; foreach ($f in @(Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)) { if ($f -and $f.InstanceID) { $ifaceById[$f.InstanceID] = $f } }; " +
+            "$addrById = @{}; foreach ($f in @(Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue)) { if ($f -and $f.InstanceID) { $addrById[$f.InstanceID] = $f } }; " +
+            "$result = foreach ($r in $rules) { " +
+            "  $id = $r.InstanceID; " +
+            "  $port = if ($id) { $portById[$id] } else { $null }; " +
+            "  $iface = if ($id) { $ifaceById[$id] } else { $null }; " +
+            "  $addr = if ($id) { $addrById[$id] } else { $null }; " +
             "  $ifaces = @($iface.InterfaceAlias | Where-Object { $_ -and $_ -ne 'Any' }); " +
             "  $locals = @($addr.LocalAddress | Where-Object { $_ -and $_ -ne 'Any' }); " +
             "  [pscustomobject]@{ " +
@@ -46,13 +62,14 @@ public class FirewallManager
             "    InterfaceAlias = $ifaces -join ','; " +
             "    LocalAddress = $locals -join ',' " +
             "  } " +
-            "} | ConvertTo-Csv -NoTypeInformation";
+            "}; " +
+            "$result | ConvertTo-Csv -NoTypeInformation";
+    }
 
-        string error;
-        int timeout = winNetManagerOnly ? 20000 : 60000;
-        string output = ProcessRunner.RunPowerShell(script, out error, timeout);
-        if (!string.IsNullOrEmpty(error) && !CI(error, "\u8b66\u544a") && !CI(error, "Warning") && !CI(error, "No MSFT_NetFirewallRule"))
-            return rules;
+    internal static List<FirewallRuleInfo> ParseInboundRulesCsv(string output)
+    {
+        var rules = new List<FirewallRuleInfo>();
+        if (string.IsNullOrWhiteSpace(output)) return rules;
 
         var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
         if (lines.Length < 2) return rules;
