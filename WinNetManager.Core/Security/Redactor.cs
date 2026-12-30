@@ -6,7 +6,10 @@ namespace WinNetManager.Core;
 /// <summary>敏感信息脱敏：URL 查询参数、认证头、代理密码等。审计与导出前调用。</summary>
 public static partial class Redactor
 {
-    [GeneratedRegex(@"(?i)(token|key|secret|password|passwd|authorization|access_token|apikey|api_key|sig)=([^&\s#]+)")]
+    // An assembly public-key token is metadata, not a credential. Only exempt its
+    // exact name, canonical value and assembly-display delimiters. Keep the
+    // existing suffix matches so refresh_token, client_secret and similar keys stay masked.
+    [GeneratedRegex(@"(?i)(?<public>(?<![^\s,;])PublicKeyToken=(?:[0-9a-f]{16}|null))(?=[\s,;]|$)|(?<key>token|key|secret|password|passwd|authorization|access_token|apikey|api_key|sig)=([^&\s#]+)")]
     private static partial Regex SensitiveQueryRegex();
 
     [GeneratedRegex(@"(?i)(socks5h?://|https?://|socks5://)[^@/\s]+@")]
@@ -19,7 +22,7 @@ public static partial class Redactor
     public static string Redact(string? input)
     {
         if (string.IsNullOrEmpty(input)) return input ?? "";
-        var s = SensitiveQueryRegex().Replace(input, "$1=***");
+        var s = SensitiveQueryRegex().Replace(input, m => m.Groups["public"].Success ? m.Value : m.Groups["key"].Value + "=***");
         // 代理/URL 里的 user:pass@ 一律替换为 ***@（含 IPv6 方括号写法）
         s = ProxyCredentialsRegex().Replace(s, m => m.Groups[1].Value + "***@");
         s = HeaderCredentialsRegex().Replace(s, "$1: ***");

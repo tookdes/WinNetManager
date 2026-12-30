@@ -320,11 +320,13 @@ public class PortProxyManager
         return error;
     }
 
-    private static string TranslateFirewallError(string error)
+    internal static string TranslateFirewallError(string error)
     {
         if (CI(error, "Access is denied") || CI(error, "拒绝访问") || CI(error, "requires elevation"))
             return "权限不足，需要以管理员身份运行。";
-        if (CI(error, "No rules match") || CI(error, "找不到"))
+        if (CI(error, "No rules match") ||
+            CI(error, "找不到") ||
+            CI(error, "没有与指定标准相匹配的规则"))
             return "找不到指定的防火墙规则。";
         return error;
     }
