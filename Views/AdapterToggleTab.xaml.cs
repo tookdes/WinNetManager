@@ -135,6 +135,11 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
             return;
         }
 
+        if (selected.All(a => a.IPv6PrivacyState == "N/A"))
+        {
+            CopyableMessageBox.Show("所选接口未提供独立的 IPv6 隐私设置。全局开关会影响整台电脑，不会自动代替本次操作。", "不支持", MessageBoxImage.Information);
+            return;
+        }
         string action = enabled ? "启用" : "禁用";
         var names = string.Join("\n", selected.Select(a => $"  • {a.Name} ({a.IPv6PrivacyDisplay})"));
         string hint = enabled
@@ -201,7 +206,9 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
                 "操作结果", MessageBoxImage.Warning);
         }
 
-        SetStatus($"全局 IPv6 隐私地址已{action}");
+        SetStatus(result.RandomizeIdentifiers.Success && result.UseTemporaryAddresses.Success
+            ? $"全局 IPv6 隐私地址已{action}"
+            : "全局 IPv6 隐私设置未全部成功");
         await AutoRefreshAfterDelay(500);
     }
 

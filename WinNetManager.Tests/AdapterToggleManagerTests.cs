@@ -295,7 +295,8 @@ public class AdapterToggleManagerTests
         var results = manager.SetIPv6Binding(new[] { "Ethernet", "Wi-Fi", "VPN" }, enabled: false);
 
         Assert.Equal(1, psCalls);
-        Assert.Contains("Disable-NetAdapterBinding -Name $name -ComponentId ms_tcpip6", capturedScript, StringComparison.Ordinal);
+        Assert.Contains("Get-NetAdapterBinding -ComponentId ms_tcpip6", capturedScript, StringComparison.Ordinal);
+        Assert.Contains("Disable-NetAdapterBinding -InputObject $target[0]", capturedScript, StringComparison.Ordinal);
         Assert.Equal(3, results.Count);
 
         Assert.Equal("Ethernet", results[0].AdapterName);
@@ -336,7 +337,7 @@ public class AdapterToggleManagerTests
         var results = manager.SetIPv6Privacy(new[] { "Ethernet", "Wi-Fi" }, enabled: true);
 
         Assert.Equal(1, psCalls);
-        Assert.Contains("Set-NetIPInterface -InterfaceAlias $name -AddressFamily IPv6 -RandomizeIdentifiers Enabled", capturedScript, StringComparison.Ordinal);
+        Assert.Contains("Set-NetIPInterface -InputObject $target[0] -RandomizeIdentifiers Enabled", capturedScript, StringComparison.Ordinal);
         Assert.Equal(2, results.Count);
 
         Assert.False(results[0].Success);
@@ -398,6 +399,62 @@ public class AdapterToggleManagerTests
         Assert.Empty(manager.SetIPv6Privacy(Array.Empty<string>(), true));
         Assert.Empty(manager.SetNetBios(Array.Empty<string>(), 2));
         Assert.Equal(0, psCalls);
+    }
+
+    [Fact]
+    public void PrivilegedBatchMutations_RequireExactlyOneLiteralMatch()
+    {
+        string[] names = { "LAN [2]", "local* adapter" };
+        foreach (string script in new[] { AdapterToggleManager.BuildSetIPv6BindingBatchScript(names, false),
+            AdapterToggleManager.BuildSetIPv6PrivacyBatchScript(names, false),
+            AdapterToggleManager.BuildSetNetBiosBatchScript(names, 2) })
+        {
+            Assert.Contains("-eq $name", script);
+            Assert.Contains("if ($target.Count -ne 1) { throw", script);
+            Assert.DoesNotContain("-Name $name", script);
+            Assert.DoesNotContain("-InterfaceAlias $name", script);
+        }
+        string privacy = AdapterToggleManager.BuildSetIPv6PrivacyBatchScript(names, true);
+        Assert.Contains("Parameters.ContainsKey('RandomizeIdentifiers')", privacy);
+        Assert.DoesNotContain("Set-NetIPv6Protocol", privacy); // never widen to a global change
+    }
+
+    [Fact]
+    public void BindingBatch_MockedPowerShellSelectsLiteralAliasAndRejectsMissingOrAmbiguousTargets()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        // Override both network cmdlets with inert test functions in a child PowerShell.
+        const string mocks = """
+            function Get-NetAdapterBinding {
+                [CmdletBinding()] param([string]$ComponentId)
+                foreach ($n in @('LAN [1]', 'LAN 1', 'Duplicate', 'Duplicate')) {
+                    [PSCustomObject]@{ Name = $n }
+                }
+            }
+            function Disable-NetAdapterBinding {
+                [CmdletBinding()] param([object]$InputObject)
+                if ($InputObject.Name -ne 'LAN [1]') { throw 'wrong adapter' }
+            }
+            """;
+        var manager = new AdapterToggleManager(
+            (string script, out string err, out int code, int timeout) =>
+                ProcessRunner.RunPowerShell(mocks + Environment.NewLine + script, out err, out code, timeout));
+        var rows = manager.SetIPv6Binding(new[] { "LAN [1]", "Duplicate", "Missing" }, false);
+        Assert.Collection(rows, row => Assert.True(row.Success, row.Message),
+            row => Assert.False(row.Success), row => Assert.False(row.Success));
+    }
+
+    [Fact]
+    public void MissingInterfacePrivacyValue_IsUnknownRatherThanBlank()
+    {
+        var manager = new AdapterToggleManager(
+            (string _, out string err, out int code, int _) =>
+            {
+                err = "";
+                code = 0;
+                return """{"Interfaces":[{"InterfaceAlias":"LAN","RandomizeIdentifiers":""}],"Adapters":[{"Name":"LAN"}]}""";
+            }, () => new Dictionary<string, int>());
+        Assert.Equal("N/A", Assert.Single(manager.GetAdapterToggles()).IPv6PrivacyState);
     }
 
     [Fact]

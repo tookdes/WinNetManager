@@ -28,6 +28,15 @@ public class AdapterToggleManager
 {
     private const string NetBtInterfacesKeyPath = @"SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces";
 
+    // Cmdlet string selectors can interpret aliases as patterns. Only pass the
+    // single CIM object whose alias exactly matches the user's selection to setters.
+    private const string ExactTarget =
+        "$target = @($candidates | Where-Object { $_.Name -eq $name }); " +
+        "if ($target.Count -ne 1) { throw 'No unique adapter matches the selected name.' }; ";
+    private const string ExactIpTarget =
+        "$target = @($candidates | Where-Object { $_.InterfaceAlias -eq $name }); " +
+        "if ($target.Count -ne 1) { throw 'No unique IPv6 interface matches the selected alias.' }; ";
+
     private readonly PowerShellRunner _runPowerShell;
     private readonly NetBiosRegistryReader _readNetBiosOptions;
 
@@ -196,7 +205,11 @@ public class AdapterToggleManager
                     continue;
 
                 if (TryGetPropertyIgnoreCase(item, "RandomizeIdentifiers", out var riEl))
-                    privacyMap[alias] = ElementToString(riEl);
+                {
+                    var state = ElementToString(riEl);
+                    if (!string.IsNullOrWhiteSpace(state))
+                        privacyMap[alias] = state;
+                }
             }
 
             foreach (var item in EnumerateArrayOrSingle(root, "Adapters"))
@@ -353,13 +366,8 @@ public class AdapterToggleManager
 
     public DhcpResult SetIPv6Privacy(string adapterName, bool enabled)
     {
-        string flag = enabled ? "Enabled" : "Disabled";
-        string script =
-            $"Set-NetIPInterface " +
-            $"-InterfaceAlias '{ProcessRunner.EscapePsSingleQuoted(adapterName)}' " +
-            $"-AddressFamily IPv6 " +
-            $"-RandomizeIdentifiers {flag}";
-        return RunPs(script);
+        var result = SetIPv6Privacy(new[] { adapterName }, enabled)[0];
+        return new DhcpResult { Success = result.Success, Message = result.Message };
     }
 
     public List<AdapterToggleOperationResult> SetIPv6Privacy(IEnumerable<string> adapterNames, bool enabled)
@@ -377,22 +385,24 @@ public class AdapterToggleManager
         string flag = enabled ? "Enabled" : "Disabled";
         return BuildPerAdapterBatchScript(
             adapterNames,
-            $"Set-NetIPInterface -InterfaceAlias $name -AddressFamily IPv6 -RandomizeIdentifiers {flag} -ErrorAction Stop | Out-Null");
+            "$candidates = @(Get-NetIPInterface -AddressFamily IPv6 -ErrorAction Stop); " +
+            "$canSetPrivacy = (Get-Command Set-NetIPInterface -ErrorAction Stop).Parameters.ContainsKey('RandomizeIdentifiers'); ",
+            "if (-not $canSetPrivacy) { throw 'Per-interface RandomizeIdentifiers is not supported on this system.' }; " +
+            ExactIpTarget + $"Set-NetIPInterface -InputObject $target[0] -RandomizeIdentifiers {flag} -ErrorAction Stop | Out-Null");
     }
 
     public static string GetIPv6PrivacyCommandPreview(string adapterName, bool enabled)
     {
         string flag = enabled ? "Enabled" : "Disabled";
-        return $"Set-NetIPInterface -InterfaceAlias '{ProcessRunner.EscapePsSingleQuoted(adapterName)}' -AddressFamily IPv6 -RandomizeIdentifiers {flag}";
+        return $"Get-NetIPInterface -AddressFamily IPv6 | Where-Object {{ $_.InterfaceAlias -eq '{ProcessRunner.EscapePsSingleQuoted(adapterName)}' }} | Set-NetIPInterface -RandomizeIdentifiers {flag}";
     }
 
     // ── IPv6 binding on/off ──────────────────────────────────────────
 
     public DhcpResult SetIPv6Binding(string adapterName, bool enabled)
     {
-        string verb = enabled ? "Enable" : "Disable";
-        string script = $"{verb}-NetAdapterBinding -Name '{ProcessRunner.EscapePsSingleQuoted(adapterName)}' -ComponentId ms_tcpip6";
-        return RunPs(script);
+        var result = SetIPv6Binding(new[] { adapterName }, enabled)[0];
+        return new DhcpResult { Success = result.Success, Message = result.Message };
     }
 
     public List<AdapterToggleOperationResult> SetIPv6Binding(IEnumerable<string> adapterNames, bool enabled)
@@ -410,28 +420,22 @@ public class AdapterToggleManager
         string verb = enabled ? "Enable" : "Disable";
         return BuildPerAdapterBatchScript(
             adapterNames,
-            $"{verb}-NetAdapterBinding -Name $name -ComponentId ms_tcpip6 -ErrorAction Stop | Out-Null");
+            "$candidates = @(Get-NetAdapterBinding -ComponentId ms_tcpip6 -ErrorAction Stop); ",
+            ExactTarget + $"{verb}-NetAdapterBinding -InputObject $target[0] -ErrorAction Stop | Out-Null");
     }
 
     public static string GetIPv6BindingCommandPreview(string adapterName, bool enabled)
     {
         string verb = enabled ? "Enable" : "Disable";
-        return $"{verb}-NetAdapterBinding -Name '{ProcessRunner.EscapePsSingleQuoted(adapterName)}' -ComponentId ms_tcpip6";
+        return $"Get-NetAdapterBinding -ComponentId ms_tcpip6 | Where-Object {{ $_.Name -eq '{ProcessRunner.EscapePsSingleQuoted(adapterName)}' }} | {verb}-NetAdapterBinding";
     }
 
     // ── NetBIOS over TCP/IP ──────────────────────────────────────────
 
     public DhcpResult SetNetBios(string adapterName, int option)
     {
-        // option: 0=Default(DHCP), 1=Enabled, 2=Disabled
-        // We need to find the interface GUID first, then set registry
-        string alias = ProcessRunner.EscapePsSingleQuoted(adapterName);
-        string script =
-            $"$guid = (Get-NetAdapter -Name '{alias}' -ErrorAction Stop).InterfaceGuid.ToString().Trim('{{','}}'); " +
-            $"$path = \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters\\Interfaces\\Tcpip_{{$guid}}\"; " +
-            "if(-not (Test-Path -LiteralPath $path)){ throw \"NetBIOS registry key not found: $path\" }; " +
-            $"Set-ItemProperty -LiteralPath $path -Name 'NetbiosOptions' -Value {option} -Type DWord -ErrorAction Stop";
-        return RunPs(script);
+        var result = SetNetBios(new[] { adapterName }, option)[0];
+        return new DhcpResult { Success = result.Success, Message = result.Message };
     }
 
     public List<AdapterToggleOperationResult> SetNetBios(IEnumerable<string> adapterNames, int option)
@@ -447,18 +451,18 @@ public class AdapterToggleManager
     internal static string BuildSetNetBiosBatchScript(IEnumerable<string> adapterNames, int option)
     {
         string body =
-            "$guid = (Get-NetAdapter -Name $name -ErrorAction Stop).InterfaceGuid.ToString().Trim('{','}'); " +
+            ExactTarget + "$guid = ([guid]$target[0].InterfaceGuid).ToString('D'); " +
             "$path = \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters\\Interfaces\\Tcpip_{$guid}\"; " +
             "if (-not (Test-Path -LiteralPath $path)) { throw \"NetBIOS registry key not found: $path\" }; " +
             $"Set-ItemProperty -LiteralPath $path -Name 'NetbiosOptions' -Value {option} -Type DWord -ErrorAction Stop";
-        return BuildPerAdapterBatchScript(adapterNames, body);
+        return BuildPerAdapterBatchScript(adapterNames, "$candidates = @(Get-NetAdapter -ErrorAction Stop); ", body);
     }
 
     public static string GetNetBiosCommandPreview(string adapterName, int option)
     {
         string optName = option switch { 0 => "Default (DHCP)", 1 => "Enabled", 2 => "Disabled", _ => option.ToString() };
         return $"# NetBIOS over TCP/IP -> {optName}\n" +
-               $"$guid = (Get-NetAdapter -Name '{ProcessRunner.EscapePsSingleQuoted(adapterName)}').InterfaceGuid.ToString().Trim('{{','}}')\n" +
+               $"$guid = (Get-NetAdapter | Where-Object {{ $_.Name -eq '{ProcessRunner.EscapePsSingleQuoted(adapterName)}' }}).InterfaceGuid.ToString().Trim('{{','}}')\n" +
                $"Set-ItemProperty 'HKLM:\\...\\NetBT\\Parameters\\Interfaces\\Tcpip_{{$guid}}' -Name NetbiosOptions -Value {option} -Type DWord";
     }
 
@@ -491,10 +495,11 @@ public class AdapterToggleManager
 
     // ── Helpers ──────────────────────────────────────────────────────
 
-    private static string BuildPerAdapterBatchScript(IEnumerable<string> adapterNames, string tryBody)
+    private static string BuildPerAdapterBatchScript(IEnumerable<string> adapterNames, string prepare, string tryBody)
     {
         var escapedNames = adapterNames.Select(n => $"'{ProcessRunner.EscapePsSingleQuoted(n)}'");
         var sb = new StringBuilder();
+        sb.Append(prepare);
         sb.Append("$names = @(");
         sb.Append(string.Join(", ", escapedNames));
         sb.Append("); $results = @(); ");
@@ -679,7 +684,7 @@ public class AdapterToggleManager
         string msg = TranslateElevationError(error);
         if (!string.IsNullOrEmpty(msg))
             return msg;
-        return exitCode != 0 ? $"PowerShell exited with code {exitCode}." : "";
+        return exitCode != 0 ? $"PowerShell exited with code {exitCode}; the change could not be confirmed." : "PowerShell did not return a result for this setting.";
     }
 
     private static string TranslateElevationError(string? message)
