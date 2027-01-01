@@ -9,10 +9,13 @@ namespace WinNetManager.Views;
 public partial class ConnectionNameTab : UserControl
 {
     private readonly ObservableCollection<ConnectionInfo> _connections = new();
-    private bool _isBusy;
+    private readonly TabMutationGate _mutations;
+
+    protected override bool IsEnabledCore => base.IsEnabledCore && _mutations?.IsBusy != true;
 
     public ConnectionNameTab()
     {
+        _mutations = new(() => CoerceValue(IsEnabledProperty));
         InitializeComponent();
         ConnectionGrid.ItemsSource = _connections;
         Loaded += async (_, _) => await RefreshDataAsync();
@@ -23,12 +26,13 @@ public partial class ConnectionNameTab : UserControl
         try
         {
             var connections = await Task.Run(() => ConnectionNameService.GetAllConnections());
+            if (!IsLoaded) return;
             _connections.Clear();
             foreach (var c in connections) _connections.Add(c);
             SetStatus($"已加载 {_connections.Count} 个连接");
             EmptyState.Visibility = _connections.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
-        catch (Exception ex) { CopyableMessageBox.Show($"读取连接信息失败：\n{ex.Message}", "错误", MessageBoxImage.Error); }
+        catch (Exception ex) { if (IsLoaded) CopyableMessageBox.Show($"读取连接信息失败：\n{ex.Message}", "错误", MessageBoxImage.Error); }
     }
 
     private List<ConnectionInfo> GetSelected() =>
@@ -41,47 +45,43 @@ public partial class ConnectionNameTab : UserControl
 
     private async void BtnRename_Click(object sender, RoutedEventArgs e)
     {
-        if (_isBusy) return;
-        _isBusy = true;
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
+        var sel = GetSelected();
+        if (sel.Count != 1) { CopyableMessageBox.Show("请选择一个连接进行重命名。"); return; }
+        var c = sel[0];
+        string? n = NetworkProfileTab.PromptInput("重命名连接", $"当前名称: {c.Name}\n请输入新名称:", c.Name);
+        if (n == null || n == c.Name) return;
+        var owner = Window.GetWindow(this);
+        Guid guid = c.Guid;
+        string newName = n;
+        SetStatus($"正在将 \"{c.Name}\" 重命名为 \"{newName}\"...");
         try
         {
-            var sel = GetSelected();
-            if (sel.Count != 1) { CopyableMessageBox.Show("请选择一个连接进行重命名。"); return; }
-            var c = sel[0];
-            string? n = NetworkProfileTab.PromptInput("重命名连接", $"当前名称: {c.Name}\n请输入新名称:", c.Name);
-            if (n == null || n == c.Name) return;
-            Guid guid = c.Guid;
-            string newName = n;
-            SetStatus($"正在将 \"{c.Name}\" 重命名为 \"{newName}\"...");
-            try
-            {
-                var (ok, msg) = await Task.Run(() => ConnectionNameService.RenameConnection(guid, newName));
-                if (!IsLoaded) return;
-                if (!ok)
-                {
-                    CopyableMessageBox.Show($"重命名失败：\n{msg}", "错误", MessageBoxImage.Error);
-                    return;
-                }
-                SetStatus(msg);
-                await RefreshDataAsync();
-                if (!IsLoaded) return;
-                // 通知其他标签页刷新：它们缓存了旧的 InterfaceAlias，需要重新查询
+            var (ok, msg) = await Task.Run(() => ConnectionNameService.RenameConnection(guid, newName));
+            // A completed system rename invalidates every tab, even after navigation.
+            if (ok && owner?.IsLoaded == true)
                 ConnectionNameService.RaiseConnectionsChanged();
-            }
-            catch (Exception ex)
+            if (!IsLoaded) return;
+            if (!ok)
             {
-                if (IsLoaded)
-                    CopyableMessageBox.Show($"重命名失败：\n{ex.Message}", "错误", MessageBoxImage.Error);
+                CopyableMessageBox.Show($"重命名失败：\n{msg}", "错误", MessageBoxImage.Error);
+                return;
             }
+            SetStatus(msg);
+            await RefreshDataAsync();
         }
-        finally
+        catch (Exception ex)
         {
-            _isBusy = false;
+            if (IsLoaded)
+                CopyableMessageBox.Show($"重命名失败：\n{ex.Message}", "错误", MessageBoxImage.Error);
         }
     }
 
     private async void BtnDelete_Click(object sender, RoutedEventArgs e)
     {
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
         var sel = GetSelected().Where(c => !c.HasActiveAdapter).ToList();
         if (sel.Count == 0) { CopyableMessageBox.Show("请选中至少一个无设备的连接条目进行删除。\n有活跃适配器的连接不能删除。"); return; }
         var names = string.Join("\n", sel.Select(c => $"  - {c.Name}"));

@@ -68,10 +68,9 @@ public class TabHandlerAsyncRegressionTests
         string source = ReadView(fileName);
         string body = ExtractMethodBody(source, signaturePattern);
 
-        Assert.Contains("if (_isBusy) return;", body, StringComparison.Ordinal);
-        Assert.Contains("_isBusy = true;", body, StringComparison.Ordinal);
-        Assert.Contains("finally", body, StringComparison.Ordinal);
-        Assert.Contains("_isBusy = false;", body, StringComparison.Ordinal);
+        Assert.Contains("using var operation = _mutations.TryEnter();", body, StringComparison.Ordinal);
+        Assert.Contains("if (operation is null) return;", body, StringComparison.Ordinal);
+        Assert.Contains("override bool IsEnabledCore", source, StringComparison.Ordinal);
         Assert.Contains("SetStatus(", body, StringComparison.Ordinal);
         Assert.Contains("if (!IsLoaded) return;", body, StringComparison.Ordinal);
         Assert.DoesNotContain("ConfigureAwait(false)", source, StringComparison.Ordinal);
@@ -119,7 +118,10 @@ public class TabHandlerAsyncRegressionTests
         Assert.Matches(@"await\s+Task\.Run\(\(\)\s*=>\s*ConnectionNameService\.RenameConnection\(", body);
         string withoutTaskRun = Regex.Replace(body, @"Task\.Run\(\(\)\s*=>\s*ConnectionNameService\.RenameConnection\([^)]*\)\)", "");
         Assert.DoesNotContain("ConnectionNameService.RenameConnection(", withoutTaskRun, StringComparison.Ordinal);
-        Assert.Contains("ConnectionNameService.RaiseConnectionsChanged();", body, StringComparison.Ordinal);
+        int notification = body.IndexOf("ConnectionNameService.RaiseConnectionsChanged();", StringComparison.Ordinal);
+        Assert.True(notification > body.IndexOf("await Task.Run", StringComparison.Ordinal));
+        Assert.True(notification < body.IndexOf("if (!IsLoaded) return;", StringComparison.Ordinal));
+        Assert.Contains("if (ok && owner?.IsLoaded == true)", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -208,59 +210,49 @@ public class TabHandlerAsyncRegressionTests
     }
 
     [Fact]
-    public async Task BusyGuardAndUnloadCheck_PreventOverlapAndSkipUnloadedContinuation()
+    public async Task MutationGate_HoldsAcrossAwaitAndReleasesAfterException()
     {
-        bool isBusy = false;
-        bool isLoaded = true;
-        int backgroundExecutions = 0;
-        int dialogOpens = 0;
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        async Task InvokeAsync()
+        var changes = new List<bool>();
+        WinNetManager.Views.TabMutationGate gate = null!;
+        gate = new(() => changes.Add(gate.IsBusy));
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task Mutate()
         {
-            if (isBusy) return;
-            isBusy = true;
-            try
-            {
-                await Task.Run(async () =>
-                {
-                    Interlocked.Increment(ref backgroundExecutions);
-                    started.TrySetResult();
-                    await gate.Task;
-                });
-
-                if (!isLoaded) return;
-                dialogOpens++;
-            }
-            finally
-            {
-                isBusy = false;
-            }
+            using var lease = gate.TryEnter();
+            Assert.NotNull(lease);
+            await done.Task;
+            throw new InvalidOperationException("test");
         }
+        var pending = Mutate();
+        Assert.True(gate.IsBusy);
+        Assert.Null(gate.TryEnter());
+        done.SetResult();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending);
+        Assert.False(gate.IsBusy);
+        var first = gate.TryEnter();
+        Assert.NotNull(first);
+        first!.Dispose();
+        using var next = gate.TryEnter();
+        first.Dispose(); // Old leases must not release a newer operation.
+        Assert.True(gate.IsBusy);
+        Assert.Equal(new[] { true, false, true, false, true }, changes);
+    }
 
-        Task first = InvokeAsync();
-        Task duplicate = InvokeAsync();
-
-        await duplicate;
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(1, Volatile.Read(ref backgroundExecutions));
-        Assert.True(isBusy);
-
-        // Simulate tab unloading before completion
-        isLoaded = false;
-        gate.SetResult();
-        await first;
-
-        Assert.False(isBusy);
-        Assert.Equal(0, dialogOpens);
-
-        // Subsequent invocation after reload should run and open dialog once
-        isLoaded = true;
-        await InvokeAsync();
-        Assert.Equal(2, Volatile.Read(ref backgroundExecutions));
-        Assert.Equal(1, dialogOpens);
-        Assert.False(isBusy);
+    [Theory]
+    [InlineData("ConnectionNameTab.xaml.cs", "BtnDelete_Click")]
+    [InlineData("FirewallTab.xaml.cs", "BtnDelete_Click")]
+    [InlineData("FirewallTab.xaml.cs", "SetEnabledAsync")]
+    [InlineData("PersistentRouteTab.xaml.cs", "BtnDelete_Click")]
+    [InlineData("PersistentRouteTab.xaml.cs", "BtnApply_Click")]
+    [InlineData("PersistentRouteTab.xaml.cs", "BtnCancelChanges_Click")]
+    [InlineData("PersistentRouteTab.xaml.cs", "BtnImport_Click")]
+    [InlineData("PersistentRouteTab.xaml.cs", "BtnSourceReturn_Click")]
+    [InlineData("PersistentRouteTab.xaml.cs", "MenuSyncDynamicGateway_Click")]
+    public void CompetingMutations_UseTheSameLease(string file, string name)
+    {
+        string body = ExtractMethodBody(ReadView(file), @"private\s+(?:async\s+)?(?:void|Task)\s+" + name + @"\s*\(");
+        Assert.Contains("using var operation = _mutations.TryEnter();", body, StringComparison.Ordinal);
+        Assert.Contains("if (operation is null) return;", body, StringComparison.Ordinal);
     }
 
     private sealed class SingleThreadSynchronizationContext : SynchronizationContext
