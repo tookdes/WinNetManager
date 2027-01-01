@@ -19,9 +19,13 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
     private List<RouteEntry> _allRoutes = new();
     private ICollectionView? _routeView;
     private readonly Dictionary<RouteEntry, RouteEntry?> _originalSnapshots = new();
+    private readonly TabMutationGate _mutations;
+
+    protected override bool IsEnabledCore => base.IsEnabledCore && _mutations?.IsBusy != true;
 
     public PersistentRouteTab()
     {
+        _mutations = new(() => CoerceValue(IsEnabledProperty));
         InitializeComponent();
         _manager = new RoutingManager();
         Loaded += async (_, _) => await LoadRoutesAsync();
@@ -106,6 +110,8 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
 
     private async void BtnSourceReturn_Click(object sender, RoutedEventArgs e)
     {
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
         if (HasPendingChanges)
         {
             var r = MessageBox.Show(
@@ -126,11 +132,17 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
     private void BtnInvertSelection_Click(object sender, RoutedEventArgs e) =>
         NetworkProfileTab.InvertSelection(RoutesGrid, _allRoutes);
 
-    private void BtnNew_Click(object sender, RoutedEventArgs e)
+    private async void BtnNew_Click(object sender, RoutedEventArgs e)
     {
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
+        SetStatus("正在加载网络接口...");
         List<NetInterface> interfaces;
-        try { interfaces = _manager.GetInterfaces(); }
+        try { interfaces = await Task.Run(() => _manager.GetInterfaces()); }
         catch { interfaces = new List<NetInterface>(); }
+
+        if (!IsLoaded) return;
+        SetStatus(TbkCount.Text);
 
         var editWindow = new RouteEditWindow(null, interfaces);
         editWindow.Owner = Window.GetWindow(this);
@@ -146,8 +158,10 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
         }
     }
 
-    private void BtnEdit_Click(object sender, RoutedEventArgs e)
+    private async void BtnEdit_Click(object sender, RoutedEventArgs e)
     {
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
         var selected = GetSelected();
         if (selected.Count != 1)
         {
@@ -162,15 +176,26 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
             return;
         }
 
+        SetStatus("正在加载网络接口...");
         List<NetInterface> interfaces;
-        try { interfaces = _manager.GetInterfaces(); }
+        try { interfaces = await Task.Run(() => _manager.GetInterfaces()); }
         catch { interfaces = new List<NetInterface>(); }
 
+        if (!IsLoaded) return;
+        SetStatus(TbkCount.Text);
+
+        if (!_allRoutes.Contains(route) || route.Status == ChangeStatus.Deleted) return;
         var editWindow = new RouteEditWindow(route, interfaces);
         editWindow.Owner = Window.GetWindow(this);
 
         if (editWindow.ShowDialog() == true)
         {
+            // A cross-tab refresh can complete inside the modal dispatch loop.
+            if (!_allRoutes.Contains(route) || route.Status == ChangeStatus.Deleted)
+            {
+                SetStatus("路由列表已刷新，请重新选择要修改的路由。");
+                return;
+            }
             var edited = editWindow.Route;
             if (!AreEqual(route, edited))
             {
@@ -194,6 +219,8 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
 
     private void BtnDelete_Click(object sender, RoutedEventArgs e)
     {
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
         var selected = GetSelected();
         if (selected.Count == 0)
         {
@@ -220,6 +247,8 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
 
     private async void BtnCancelChanges_Click(object sender, RoutedEventArgs e)
     {
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
         var pending = _allRoutes?.Count(r => r.Status != ChangeStatus.Unchanged) ?? 0;
         if (pending == 0) return;
 
@@ -235,6 +264,8 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
 
     private async void BtnApply_Click(object sender, RoutedEventArgs e)
     {
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
         var toDelete = _allRoutes.Where(r => r.Status == ChangeStatus.Deleted).ToList();
         var toModify = _allRoutes.Where(r => r.Status == ChangeStatus.Modified).ToList();
         var toAdd = _allRoutes.Where(r => r.Status == ChangeStatus.Added).ToList();
@@ -456,6 +487,8 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
 
     private async void MenuSyncDynamicGateway_Click(object sender, RoutedEventArgs e)
     {
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
         var selected = GetSelected()
             .Where(r => r.Status != ChangeStatus.Deleted && r.IsDynamicGateway)
             .ToList();
@@ -577,6 +610,8 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
 
     private async void BtnImport_Click(object sender, RoutedEventArgs e)
     {
+        using var operation = _mutations.TryEnter();
+        if (operation is null) return;
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
             Title = "导入持久路由配置",
