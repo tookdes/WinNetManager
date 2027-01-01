@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Xunit;
@@ -149,8 +148,10 @@ public class TabHandlerAsyncRegressionTests
         int dispatcherThreadId = -1;
         int backgroundThreadId = -1;
         int continuationThreadId = -1;
-        long maxTickGapMs = 0;
+        int uiTicksWhileBackgroundRunning = 0;
 
+        var backgroundStarted = new ManualResetEventSlim(false);
+        var allowBackgroundFinish = new ManualResetEventSlim(false);
         var done = new ManualResetEventSlim(false);
         Exception? failure = null;
 
@@ -167,7 +168,8 @@ public class TabHandlerAsyncRegressionTests
                     await Task.Run(() =>
                     {
                         backgroundThreadId = Environment.CurrentManagedThreadId;
-                        Thread.Sleep(250);
+                        backgroundStarted.Set();
+                        Assert.True(allowBackgroundFinish.Wait(TimeSpan.FromSeconds(5)), "Background work was not released by dispatcher loop.");
                     });
                     continuationThreadId = Environment.CurrentManagedThreadId;
                 }
@@ -184,14 +186,14 @@ public class TabHandlerAsyncRegressionTests
 
             RunHandler();
 
-            var sw = Stopwatch.StartNew();
-            long lastTick = sw.ElapsedMilliseconds;
-            while (syncCtx.TryRunNext(20))
+            while (syncCtx.TryRunNext(10))
             {
-                long now = sw.ElapsedMilliseconds;
-                long gap = now - lastTick;
-                if (gap > maxTickGapMs) maxTickGapMs = gap;
-                lastTick = now;
+                if (backgroundStarted.IsSet && !allowBackgroundFinish.IsSet)
+                {
+                    uiTicksWhileBackgroundRunning++;
+                    if (uiTicksWhileBackgroundRunning >= 3)
+                        allowBackgroundFinish.Set();
+                }
             }
         });
 
@@ -202,7 +204,7 @@ public class TabHandlerAsyncRegressionTests
         Assert.Null(failure);
         Assert.NotEqual(dispatcherThreadId, backgroundThreadId);
         Assert.Equal(dispatcherThreadId, continuationThreadId);
-        Assert.True(maxTickGapMs < 100, $"Expected dispatcher tick gap < 100ms, observed {maxTickGapMs}ms.");
+        Assert.True(uiTicksWhileBackgroundRunning >= 3, $"Expected >= 3 dispatcher ticks while background work was blocked, observed {uiTicksWhileBackgroundRunning}.");
     }
 
     [Fact]
@@ -212,6 +214,7 @@ public class TabHandlerAsyncRegressionTests
         bool isLoaded = true;
         int backgroundExecutions = 0;
         int dialogOpens = 0;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         async Task InvokeAsync()
@@ -223,6 +226,7 @@ public class TabHandlerAsyncRegressionTests
                 await Task.Run(async () =>
                 {
                     Interlocked.Increment(ref backgroundExecutions);
+                    started.TrySetResult();
                     await gate.Task;
                 });
 
@@ -239,6 +243,7 @@ public class TabHandlerAsyncRegressionTests
         Task duplicate = InvokeAsync();
 
         await duplicate;
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(1, Volatile.Read(ref backgroundExecutions));
         Assert.True(isBusy);
 
