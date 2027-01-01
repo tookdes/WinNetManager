@@ -15,6 +15,7 @@ public partial class FirewallTab : UserControl, IRefreshableTab
     private List<FirewallRuleInfo> _allRules = new();
     private ICollectionView? _view;
     private bool _loading;
+    private bool _isBusy;
 
     public FirewallTab()
     {
@@ -72,16 +73,16 @@ public partial class FirewallTab : UserControl, IRefreshableTab
     private List<FirewallRuleInfo> GetSelected() =>
         RuleGrid.SelectedItems.Cast<FirewallRuleInfo>().ToList();
 
-    private List<string> GetInterfaceAliases()
+    private async Task<List<string>> GetInterfaceAliasesAsync()
     {
         try
         {
-            return _routing.GetInterfaces()
+            return await Task.Run(() => _routing.GetInterfaces()
                 .Select(i => i.InterfaceAlias)
                 .Where(a => !string.IsNullOrWhiteSpace(a))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(a => a)
-                .ToList();
+                .ToList());
         }
         catch
         {
@@ -102,48 +103,80 @@ public partial class FirewallTab : UserControl, IRefreshableTab
 
     private async void BtnNew_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new FirewallRuleEditWindow(null, GetInterfaceAliases()) { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true) return;
-        var rule = dlg.Rule;
-        var result = await Task.Run(() => _manager.AddRule(rule));
-        if (result.Success)
+        if (_isBusy) return;
+        _isBusy = true;
+        try
         {
-            SetStatus("已添加防火墙规则：" + rule.DisplayName);
-            Preview(FirewallManager.GetAddCommandPreview(rule));
-            await LoadDataAsync();
+            SetStatus("正在加载网络接口...");
+            var interfaces = await GetInterfaceAliasesAsync();
+            if (!IsLoaded) return;
+            SetStatus(TbkCount.Text);
+
+            var dlg = new FirewallRuleEditWindow(null, interfaces) { Owner = Window.GetWindow(this) };
+            if (dlg.ShowDialog() != true) return;
+            var rule = dlg.Rule;
+            SetStatus("正在添加防火墙规则...");
+            var result = await Task.Run(() => _manager.AddRule(rule));
+            if (!IsLoaded) return;
+            if (result.Success)
+            {
+                SetStatus("已添加防火墙规则：" + rule.DisplayName);
+                Preview(FirewallManager.GetAddCommandPreview(rule));
+                await LoadDataAsync();
+            }
+            else
+            {
+                CopyableMessageBox.Show("添加失败：" + result.Message, "错误", MessageBoxImage.Error);
+            }
         }
-        else
+        finally
         {
-            CopyableMessageBox.Show("添加失败：" + result.Message, "错误", MessageBoxImage.Error);
+            _isBusy = false;
         }
     }
 
     private async void BtnEdit_Click(object sender, RoutedEventArgs e)
     {
-        var selected = GetSelected();
-        if (selected.Count != 1)
+        if (_isBusy) return;
+        _isBusy = true;
+        try
         {
-            CopyableMessageBox.Show("请选择一条规则进行修改。", "未选择", MessageBoxImage.Information);
-            return;
-        }
+            var selected = GetSelected();
+            if (selected.Count != 1)
+            {
+                CopyableMessageBox.Show("请选择一条规则进行修改。", "未选择", MessageBoxImage.Information);
+                return;
+            }
 
-        var original = selected[0];
-        var dlg = new FirewallRuleEditWindow(original, GetInterfaceAliases()) { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true) return;
+            var original = selected[0];
+            SetStatus("正在加载网络接口...");
+            var interfaces = await GetInterfaceAliasesAsync();
+            if (!IsLoaded) return;
+            SetStatus(TbkCount.Text);
 
-        var updated = dlg.Rule;
-        updated.Name = original.Name;
-        var result = await Task.Run(() => _manager.ReplaceRule(original, updated));
-        if (result.Success)
-        {
-            SetStatus("已修改防火墙规则：" + updated.DisplayName);
-            var preview = FirewallManager.GetAddCommandPreview(updated) + "\n" + FirewallManager.GetDeleteCommandPreview(original);
-            Preview(preview);
-            await LoadDataAsync();
+            var dlg = new FirewallRuleEditWindow(original, interfaces) { Owner = Window.GetWindow(this) };
+            if (dlg.ShowDialog() != true) return;
+
+            var updated = dlg.Rule;
+            updated.Name = original.Name;
+            SetStatus("正在修改防火墙规则...");
+            var result = await Task.Run(() => _manager.ReplaceRule(original, updated));
+            if (!IsLoaded) return;
+            if (result.Success)
+            {
+                SetStatus("已修改防火墙规则：" + updated.DisplayName);
+                var preview = FirewallManager.GetAddCommandPreview(updated) + "\n" + FirewallManager.GetDeleteCommandPreview(original);
+                Preview(preview);
+                await LoadDataAsync();
+            }
+            else
+            {
+                CopyableMessageBox.Show("修改失败：" + result.Message, "错误", MessageBoxImage.Error);
+            }
         }
-        else
+        finally
         {
-            CopyableMessageBox.Show("修改失败：" + result.Message, "错误", MessageBoxImage.Error);
+            _isBusy = false;
         }
     }
 

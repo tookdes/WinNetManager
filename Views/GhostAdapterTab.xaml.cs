@@ -9,6 +9,7 @@ namespace WinNetManager.Views;
 public partial class GhostAdapterTab : UserControl
 {
     private readonly ObservableCollection<GhostAdapter> _adapters = new();
+    private bool _isBusy;
 
     public GhostAdapterTab()
     {
@@ -86,21 +87,39 @@ public partial class GhostAdapterTab : UserControl
 
     private async void BtnRemove_Click(object sender, RoutedEventArgs e)
     {
-        var sel = GetSelected().Where(a => !a.IsPresent).ToList();
-        if (sel.Count == 0) { CopyableMessageBox.Show("请选中要卸载的幽灵设备。\n活跃设备不能通过此方式卸载。\n\n注意：WAN Miniport 等系统虚拟设备不应卸载。"); return; }
-        var names = string.Join("\n", sel.Select(a => $"  - {a.FriendlyName} ({a.DeviceInstanceId})"));
-        if (MessageBox.Show($"确定要卸载以下 {sel.Count} 个幽灵设备？\n\n{names}\n\n此操作会从设备管理器中移除这些设备。",
-            "确认卸载", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        int ok = 0, fail = 0;
-        foreach (var a in sel)
+        if (_isBusy) return;
+        _isBusy = true;
+        try
         {
-            try { if (GhostAdapterService.RemoveDevice(a.DeviceInstanceId)) ok++; else fail++; }
-            catch { fail++; }
+            var sel = GetSelected().Where(a => !a.IsPresent).ToList();
+            if (sel.Count == 0) { CopyableMessageBox.Show("请选中要卸载的幽灵设备。\n活跃设备不能通过此方式卸载。\n\n注意：WAN Miniport 等系统虚拟设备不应卸载。"); return; }
+            var names = string.Join("\n", sel.Select(a => $"  - {a.FriendlyName} ({a.DeviceInstanceId})"));
+            if (MessageBox.Show($"确定要卸载以下 {sel.Count} 个幽灵设备？\n\n{names}\n\n此操作会从设备管理器中移除这些设备。",
+                "确认卸载", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+
+            var deviceInstanceIds = sel.Select(a => a.DeviceInstanceId).ToList();
+            SetStatus($"正在卸载 {deviceInstanceIds.Count} 个幽灵设备...");
+            var (ok, fail) = await Task.Run(() =>
+            {
+                int removed = 0, failed = 0;
+                foreach (var deviceInstanceId in deviceInstanceIds)
+                {
+                    try { if (GhostAdapterService.RemoveDevice(deviceInstanceId)) removed++; else failed++; }
+                    catch { failed++; }
+                }
+                return (removed, failed);
+            });
+
+            if (!IsLoaded) return;
+            string msg = $"卸载完成：成功 {ok}，失败 {fail}";
+            CopyableMessageBox.Show(msg, "卸载结果", fail > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+            SetStatus(msg);
+            await RefreshDataAsync();
         }
-        string msg = $"卸载完成：成功 {ok}，失败 {fail}";
-        CopyableMessageBox.Show(msg, "卸载结果", fail > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
-        SetStatus(msg);
-        await RefreshDataAsync();
+        finally
+        {
+            _isBusy = false;
+        }
     }
 
     private void MenuCopy_Click(object sender, RoutedEventArgs e) => NetworkProfileTab.CopySelectedCellValue(AdapterGrid);

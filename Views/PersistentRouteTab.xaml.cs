@@ -19,6 +19,7 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
     private List<RouteEntry> _allRoutes = new();
     private ICollectionView? _routeView;
     private readonly Dictionary<RouteEntry, RouteEntry?> _originalSnapshots = new();
+    private bool _isBusy;
 
     public PersistentRouteTab()
     {
@@ -126,69 +127,95 @@ public partial class PersistentRouteTab : UserControl, IRefreshableTab
     private void BtnInvertSelection_Click(object sender, RoutedEventArgs e) =>
         NetworkProfileTab.InvertSelection(RoutesGrid, _allRoutes);
 
-    private void BtnNew_Click(object sender, RoutedEventArgs e)
+    private async void BtnNew_Click(object sender, RoutedEventArgs e)
     {
-        List<NetInterface> interfaces;
-        try { interfaces = _manager.GetInterfaces(); }
-        catch { interfaces = new List<NetInterface>(); }
-
-        var editWindow = new RouteEditWindow(null, interfaces);
-        editWindow.Owner = Window.GetWindow(this);
-
-        if (editWindow.ShowDialog() == true)
+        if (_isBusy) return;
+        _isBusy = true;
+        try
         {
-            var newRoute = editWindow.Route;
-            newRoute.Status = ChangeStatus.Added;
-            _allRoutes.Add(newRoute);
-            _originalSnapshots[newRoute] = null;
-            _routeView?.Refresh();
-            UpdateCount();
-        }
-    }
+            SetStatus("正在加载网络接口...");
+            List<NetInterface> interfaces;
+            try { interfaces = await Task.Run(() => _manager.GetInterfaces()); }
+            catch { interfaces = new List<NetInterface>(); }
 
-    private void BtnEdit_Click(object sender, RoutedEventArgs e)
-    {
-        var selected = GetSelected();
-        if (selected.Count != 1)
-        {
-            CopyableMessageBox.Show("请选择一条路由进行修改。", "未选择", MessageBoxImage.Information);
-            return;
-        }
+            if (!IsLoaded) return;
+            SetStatus(TbkCount.Text);
 
-        var route = selected[0];
-        if (route.Status == ChangeStatus.Deleted)
-        {
-            CopyableMessageBox.Show("已标记删除的路由不能修改。", "提示", MessageBoxImage.Information);
-            return;
-        }
+            var editWindow = new RouteEditWindow(null, interfaces);
+            editWindow.Owner = Window.GetWindow(this);
 
-        List<NetInterface> interfaces;
-        try { interfaces = _manager.GetInterfaces(); }
-        catch { interfaces = new List<NetInterface>(); }
-
-        var editWindow = new RouteEditWindow(route, interfaces);
-        editWindow.Owner = Window.GetWindow(this);
-
-        if (editWindow.ShowDialog() == true)
-        {
-            var edited = editWindow.Route;
-            if (!AreEqual(route, edited))
+            if (editWindow.ShowDialog() == true)
             {
-                route.AddressFamily = edited.AddressFamily;
-                route.DestinationPrefix = edited.DestinationPrefix;
-                route.NextHop = edited.NextHop;
-                route.IsDynamicGateway = edited.IsDynamicGateway;
-                route.DynamicCurrentGateway = edited.DynamicCurrentGateway;
-                route.DynamicTaskStatus = edited.DynamicTaskStatus;
-                route.InterfaceAlias = edited.InterfaceAlias;
-                route.RouteMetric = edited.RouteMetric;
-
-                if (route.Status != ChangeStatus.Added)
-                    route.Status = ChangeStatus.Modified;
-
+                var newRoute = editWindow.Route;
+                newRoute.Status = ChangeStatus.Added;
+                _allRoutes.Add(newRoute);
+                _originalSnapshots[newRoute] = null;
                 _routeView?.Refresh();
                 UpdateCount();
             }
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async void BtnEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isBusy) return;
+        _isBusy = true;
+        try
+        {
+            var selected = GetSelected();
+            if (selected.Count != 1)
+            {
+                CopyableMessageBox.Show("请选择一条路由进行修改。", "未选择", MessageBoxImage.Information);
+                return;
+            }
+
+            var route = selected[0];
+            if (route.Status == ChangeStatus.Deleted)
+            {
+                CopyableMessageBox.Show("已标记删除的路由不能修改。", "提示", MessageBoxImage.Information);
+                return;
+            }
+
+            SetStatus("正在加载网络接口...");
+            List<NetInterface> interfaces;
+            try { interfaces = await Task.Run(() => _manager.GetInterfaces()); }
+            catch { interfaces = new List<NetInterface>(); }
+
+            if (!IsLoaded) return;
+            SetStatus(TbkCount.Text);
+
+            var editWindow = new RouteEditWindow(route, interfaces);
+            editWindow.Owner = Window.GetWindow(this);
+
+            if (editWindow.ShowDialog() == true)
+            {
+                var edited = editWindow.Route;
+                if (!AreEqual(route, edited))
+                {
+                    route.AddressFamily = edited.AddressFamily;
+                    route.DestinationPrefix = edited.DestinationPrefix;
+                    route.NextHop = edited.NextHop;
+                    route.IsDynamicGateway = edited.IsDynamicGateway;
+                    route.DynamicCurrentGateway = edited.DynamicCurrentGateway;
+                    route.DynamicTaskStatus = edited.DynamicTaskStatus;
+                    route.InterfaceAlias = edited.InterfaceAlias;
+                    route.RouteMetric = edited.RouteMetric;
+
+                    if (route.Status != ChangeStatus.Added)
+                        route.Status = ChangeStatus.Modified;
+
+                    _routeView?.Refresh();
+                    UpdateCount();
+                }
+            }
+        }
+        finally
+        {
+            _isBusy = false;
         }
     }
 

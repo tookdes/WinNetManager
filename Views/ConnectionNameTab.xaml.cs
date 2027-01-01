@@ -9,6 +9,7 @@ namespace WinNetManager.Views;
 public partial class ConnectionNameTab : UserControl
 {
     private readonly ObservableCollection<ConnectionInfo> _connections = new();
+    private bool _isBusy;
 
     public ConnectionNameTab()
     {
@@ -40,25 +41,43 @@ public partial class ConnectionNameTab : UserControl
 
     private async void BtnRename_Click(object sender, RoutedEventArgs e)
     {
-        var sel = GetSelected();
-        if (sel.Count != 1) { CopyableMessageBox.Show("请选择一个连接进行重命名。"); return; }
-        var c = sel[0];
-        string? n = NetworkProfileTab.PromptInput("重命名连接", $"当前名称: {c.Name}\n请输入新名称:", c.Name);
-        if (n == null || n == c.Name) return;
+        if (_isBusy) return;
+        _isBusy = true;
         try
         {
-            var (ok, msg) = ConnectionNameService.RenameConnection(c.Guid, n);
-            if (!ok)
+            var sel = GetSelected();
+            if (sel.Count != 1) { CopyableMessageBox.Show("请选择一个连接进行重命名。"); return; }
+            var c = sel[0];
+            string? n = NetworkProfileTab.PromptInput("重命名连接", $"当前名称: {c.Name}\n请输入新名称:", c.Name);
+            if (n == null || n == c.Name) return;
+            Guid guid = c.Guid;
+            string newName = n;
+            SetStatus($"正在将 \"{c.Name}\" 重命名为 \"{newName}\"...");
+            try
             {
-                CopyableMessageBox.Show($"重命名失败：\n{msg}", "错误", MessageBoxImage.Error);
-                return;
+                var (ok, msg) = await Task.Run(() => ConnectionNameService.RenameConnection(guid, newName));
+                if (!IsLoaded) return;
+                if (!ok)
+                {
+                    CopyableMessageBox.Show($"重命名失败：\n{msg}", "错误", MessageBoxImage.Error);
+                    return;
+                }
+                SetStatus(msg);
+                await RefreshDataAsync();
+                if (!IsLoaded) return;
+                // 通知其他标签页刷新：它们缓存了旧的 InterfaceAlias，需要重新查询
+                ConnectionNameService.RaiseConnectionsChanged();
             }
-            SetStatus(msg);
-            await RefreshDataAsync();
-            // 通知其他标签页刷新：它们缓存了旧的 InterfaceAlias，需要重新查询
-            ConnectionNameService.RaiseConnectionsChanged();
+            catch (Exception ex)
+            {
+                if (IsLoaded)
+                    CopyableMessageBox.Show($"重命名失败：\n{ex.Message}", "错误", MessageBoxImage.Error);
+            }
         }
-        catch (Exception ex) { CopyableMessageBox.Show($"重命名失败：\n{ex.Message}", "错误", MessageBoxImage.Error); }
+        finally
+        {
+            _isBusy = false;
+        }
     }
 
     private async void BtnDelete_Click(object sender, RoutedEventArgs e)
