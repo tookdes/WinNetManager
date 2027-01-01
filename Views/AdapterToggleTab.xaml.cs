@@ -30,20 +30,16 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
     {
         try
         {
-            var (adapters, globalPrivacy, globalTemp) = await Task.Run(() =>
-            {
-                var a = _manager.GetAdapterToggles();
-                var gp = _manager.GetGlobalIPv6Privacy();
-                var gt = _manager.GetGlobalUseTemporaryAddresses();
-                return (a, gp, gt);
-            });
+            var snapshot = await Task.Run(() => _manager.GetAdapterToggleSnapshot());
 
             _adapters.Clear();
-            foreach (var a in adapters)
+            foreach (var a in snapshot.Adapters)
                 _adapters.Add(a);
 
             // Update global privacy display
-            string gpDisplay = FormatGlobalPrivacy(globalPrivacy.Message, globalTemp.Message);
+            string gpDisplay = FormatGlobalPrivacy(
+                snapshot.GlobalIPv6Privacy.Message,
+                snapshot.GlobalUseTemporaryAddresses.Message);
             TxtGlobalPrivacy.Text = gpDisplay;
 
             SetStatus($"已加载 {_adapters.Count} 块网卡的协议开关");
@@ -113,15 +109,8 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
         SetStatus($"正在{action} IPv6：{selected.Count} 块网卡...");
         var result = await Task.Run(() =>
         {
-            var ok = new List<AdapterToggleInfo>();
-            var errors = new List<string>();
-            foreach (var a in selected)
-            {
-                var r = _manager.SetIPv6Binding(a.Name, enabled);
-                if (r.Success) ok.Add(a);
-                else errors.Add($"{a.Name}: {r.Message}");
-            }
-            return (ok, errors);
+            var batchResults = _manager.SetIPv6Binding(selected.Select(a => a.Name), enabled);
+            return MapBatchResults(selected, batchResults);
         });
 
         ShowBatchResult(result.ok, result.errors, selected.Count, $"IPv6 {action}",
@@ -146,6 +135,11 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
             return;
         }
 
+        if (selected.All(a => a.IPv6PrivacyState == "N/A"))
+        {
+            CopyableMessageBox.Show("所选接口未提供独立的 IPv6 隐私设置。全局开关会影响整台电脑，不会自动代替本次操作。", "不支持", MessageBoxImage.Information);
+            return;
+        }
         string action = enabled ? "启用" : "禁用";
         var names = string.Join("\n", selected.Select(a => $"  • {a.Name} ({a.IPv6PrivacyDisplay})"));
         string hint = enabled
@@ -161,15 +155,8 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
         SetStatus($"正在{action}隐私地址：{selected.Count} 块网卡...");
         var result = await Task.Run(() =>
         {
-            var ok = new List<AdapterToggleInfo>();
-            var errors = new List<string>();
-            foreach (var a in selected)
-            {
-                var r = _manager.SetIPv6Privacy(a.Name, enabled);
-                if (r.Success) ok.Add(a);
-                else errors.Add($"{a.Name}: {r.Message}");
-            }
-            return (ok, errors);
+            var batchResults = _manager.SetIPv6Privacy(selected.Select(a => a.Name), enabled);
+            return MapBatchResults(selected, batchResults);
         });
 
         ShowBatchResult(result.ok, result.errors, selected.Count, $"隐私地址{action}",
@@ -199,12 +186,7 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
         if (confirm != MessageBoxResult.Yes) return;
 
         SetStatus($"正在全局{action} IPv6 隐私地址...");
-        var result = await Task.Run(() =>
-        {
-            var r1 = _manager.SetGlobalIPv6Privacy(enabled);
-            var r2 = _manager.SetGlobalUseTemporaryAddresses(enabled);
-            return (r1, r2);
-        });
+        var result = await Task.Run(() => _manager.SetGlobalPrivacy(enabled));
 
         var previews = new List<string>
         {
@@ -214,17 +196,19 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
         if (Window.GetWindow(this) is MainWindow mw)
             mw.SetCommandPreview(string.Join("\n", previews));
 
-        if (!result.r1.Success || !result.r2.Success)
+        if (!result.RandomizeIdentifiers.Success || !result.UseTemporaryAddresses.Success)
         {
             var errors = new List<string>();
-            if (!result.r1.Success) errors.Add($"RandomizeIdentifiers: {result.r1.Message}");
-            if (!result.r2.Success) errors.Add($"UseTemporaryAddresses: {result.r2.Message}");
+            if (!result.RandomizeIdentifiers.Success) errors.Add($"RandomizeIdentifiers: {result.RandomizeIdentifiers.Message}");
+            if (!result.UseTemporaryAddresses.Success) errors.Add($"UseTemporaryAddresses: {result.UseTemporaryAddresses.Message}");
             CopyableMessageBox.Show(
                 $"部分设置失败：\n{string.Join("\n", errors)}",
                 "操作结果", MessageBoxImage.Warning);
         }
 
-        SetStatus($"全局 IPv6 隐私地址已{action}");
+        SetStatus(result.RandomizeIdentifiers.Success && result.UseTemporaryAddresses.Success
+            ? $"全局 IPv6 隐私地址已{action}"
+            : "全局 IPv6 隐私设置未全部成功");
         await AutoRefreshAfterDelay(500);
     }
 
@@ -259,15 +243,8 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
         SetStatus($"正在{actionLabel} NetBIOS：{selected.Count} 块网卡...");
         var result = await Task.Run(() =>
         {
-            var ok = new List<AdapterToggleInfo>();
-            var errors = new List<string>();
-            foreach (var a in selected)
-            {
-                var r = _manager.SetNetBios(a.Name, option);
-                if (r.Success) ok.Add(a);
-                else errors.Add($"{a.Name}: {r.Message}");
-            }
-            return (ok, errors);
+            var batchResults = _manager.SetNetBios(selected.Select(a => a.Name), option);
+            return MapBatchResults(selected, batchResults);
         });
 
         ShowBatchResult(result.ok, result.errors, selected.Count, $"NetBIOS {actionLabel}",
@@ -276,6 +253,24 @@ public partial class AdapterToggleTab : UserControl, IRefreshableTab
     }
 
     // ── Helpers ──────────────────────────────────────────────────────
+
+    private static (List<AdapterToggleInfo> ok, List<string> errors) MapBatchResults(
+        List<AdapterToggleInfo> selected,
+        List<AdapterToggleOperationResult> batchResults)
+    {
+        var ok = new List<AdapterToggleInfo>();
+        var errors = new List<string>();
+        for (int i = 0; i < selected.Count; i++)
+        {
+            var adapter = selected[i];
+            var item = i < batchResults.Count ? batchResults[i] : null;
+            if (item != null && item.Success)
+                ok.Add(adapter);
+            else
+                errors.Add($"{adapter.Name}: {item?.Message ?? ""}");
+        }
+        return (ok, errors);
+    }
 
     private void ShowBatchResult(List<AdapterToggleInfo> ok, List<string> errors, int total,
         string opLabel, IEnumerable<string> previews)
