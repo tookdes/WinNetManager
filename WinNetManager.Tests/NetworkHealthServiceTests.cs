@@ -24,7 +24,7 @@ public class NetworkHealthServiceTests
             VpnConnections = new object[]
             {
                 new { Name = "CorpVPN", SplitTunneling = "True", ConnectionStatus = "Connected" },
-                new { Name = "BackupVPN", SplitTunneling = "False", ConnectionStatus = "未连接" }
+                new { Name = "BackupVPN", SplitTunneling = "False", ConnectionStatus = "Disconnected" }
             },
             FirewallProfiles = new object[]
             {
@@ -59,7 +59,7 @@ public class NetworkHealthServiceTests
         Assert.Contains("Get-NetFirewallProfile", capturedScript, StringComparison.Ordinal);
         Assert.Contains("Get-DnsClientNrptRule", capturedScript, StringComparison.Ordinal);
         Assert.Contains("@($services)", capturedScript, StringComparison.Ordinal);
-        Assert.Contains("@($drivers)", capturedScript, StringComparison.Ordinal);
+        Assert.Contains("LoadedDrivers = $drivers", capturedScript, StringComparison.Ordinal);
         Assert.Contains("@($adapters)", capturedScript, StringComparison.Ordinal);
         Assert.Contains("@($vpns)", capturedScript, StringComparison.Ordinal);
         Assert.Contains("@($firewalls)", capturedScript, StringComparison.Ordinal);
@@ -146,7 +146,7 @@ public class NetworkHealthServiceTests
                 err = "";
                 code = 0;
                 return payload;
-            });
+            }, (_, _) => { });
 
         Assert.Equal(1, psCalls);
         Assert.Equal(NetworkHealthService.DnsFailureSnapshotTimeoutMs, capturedTimeout);
@@ -290,6 +290,30 @@ public class NetworkHealthServiceTests
         });
 
         Assert.NotNull(itemsOnEmpty);
+    }
+
+    [Theory]
+    [InlineData(-2, """{"LoadedDrivers":["WinDivert"]}""")]
+    [InlineData(0, "{bad json")]
+    [InlineData(0, """{"Services":[{"Name":"WinDivert","Status":"Stopped"}],"LoadedDrivers":null}""")]
+    public void GetSnapshot_IncompleteDriverInventory_DoesNotRecommendRemoval(int exitCode, string payload)
+    {
+        var items = NetworkHealthService.GetSnapshot((string _, out string err, out int code, int _) =>
+        {
+            err = "";
+            code = exitCode;
+            return payload;
+        });
+
+        Assert.Contains(items, i => i.Category == "诊断状态" && i.Risk == "Warn");
+        Assert.DoesNotContain(items, i => i.Name == "WinDivert");
+    }
+
+    [Fact]
+    public void ParseSnapshotQueryJson_EmptySuccessfulInventoryIsNotAFailure()
+    {
+        Assert.True(NetworkHealthService.ParseSnapshotQueryJson("""{"LoadedDrivers":[]}""").DriverInventoryAvailable);
+        Assert.False(NetworkHealthService.ParseSnapshotQueryJson("{}").DriverInventoryAvailable);
     }
 
     [Fact]

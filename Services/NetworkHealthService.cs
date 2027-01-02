@@ -48,6 +48,8 @@ public static class NetworkHealthService
         public List<VpnConnectionInfo> VpnConnections { get; } = new();
         public List<FirewallProfileInfo> FirewallProfiles { get; } = new();
         public int NrptRuleCount { get; set; }
+        // Null / absent / failed is different from a successfully queried empty list.
+        public bool DriverInventoryAvailable { get; set; }
 
         public bool ServiceExists(string serviceName)
             => Services.ContainsKey(serviceName);
@@ -70,6 +72,7 @@ public static class NetworkHealthService
     {
         var items = new List<NetworkHealthItem>();
         var ctx = QuerySnapshotContext(includeFull: true, FullSnapshotTimeoutMs, runPowerShell);
+        AddInventoryWarning(items, ctx);
 
         try { CollectDrivers(items, ctx); } catch { }
         try { CollectTun(items, ctx); } catch { }
@@ -104,22 +107,37 @@ public static class NetworkHealthService
         => GetDnsFailureSnapshot(domain, DefaultRunPowerShell);
 
     internal static List<NetworkHealthItem> GetDnsFailureSnapshot(string domain, PowerShellRunner runPowerShell)
+        => GetDnsFailureSnapshot(domain, runPowerShell, CollectDnsTransport);
+
+    internal static List<NetworkHealthItem> GetDnsFailureSnapshot(string domain, PowerShellRunner runPowerShell,
+        Action<List<NetworkHealthItem>, string> collectDnsTransport)
     {
         var items = new List<NetworkHealthItem>();
         var ctx = QuerySnapshotContext(includeFull: false, DnsFailureSnapshotTimeoutMs, runPowerShell);
+        AddInventoryWarning(items, ctx);
 
         try { CollectKnownInterceptors(items, ctx, dnsFailureContext: true); } catch { }
         try { CollectProxy(items); } catch { }
         try { CollectDns(items, ctx); } catch { }
         try { CollectHosts(items); } catch { }
         try { CheckService(items, ctx, "Dnscache", "DNS Client", "DNS 解析缓存服务。", warnWhenStopped: true); } catch { }
-        try { CollectDnsTransport(items, domain); } catch { }
+        try { collectDnsTransport(items, domain); } catch { }
 
         var order = new Dictionary<string, int> { ["Danger"] = 0, ["Warn"] = 1, ["Info"] = 2, ["None"] = 3 };
         return items
             .OrderBy(i => order.TryGetValue(i.Risk, out int rank) ? rank : 9)
             .ThenBy(i => i.Category + i.Name, StringComparer.Ordinal)
             .ToList();
+    }
+
+    private static void AddInventoryWarning(List<NetworkHealthItem> items, SnapshotQueryContext ctx)
+    {
+        if (!ctx.DriverInventoryAvailable)
+            items.Add(new NetworkHealthItem
+            {
+                Category = "诊断状态", Name = "PowerShell 网络快照", Status = "信息不完整",
+                Detail = "未取得完整的驱动状态，请稍后刷新；不能据此判断驱动未加载。", Risk = "Warn"
+            });
     }
 
     // ------------------------------ Collectors ------------------------------
@@ -149,7 +167,7 @@ public static class NetworkHealthService
                 Risk = "Danger"
             });
         }
-        else if (windivertFile != null)
+        else if (ctx.DriverInventoryAvailable && windivertFile != null)
         {
             // 驱动文件存在但未加载 — 残留
             items.Add(new NetworkHealthItem
@@ -162,7 +180,7 @@ public static class NetworkHealthService
                 Risk = "Info"
             });
         }
-        else if (ctx.ServiceExists("WinDivert") || ctx.ServiceExists("WinDivert14"))
+        else if (ctx.DriverInventoryAvailable && (ctx.ServiceExists("WinDivert") || ctx.ServiceExists("WinDivert14")))
         {
             items.Add(new NetworkHealthItem
             {
@@ -216,10 +234,10 @@ public static class NetworkHealthService
             if (!svcExists && !adapterFound) continue;
 
             bool running = ctx.ServiceRunning(t.svc) || ctx.IsDriverLoaded(t.svc);
-            string st = running ? "运行中" : (svcExists ? "已安装(未运行)" : "检测到适配器");
+            string st = running ? "运行中" : !ctx.DriverInventoryAvailable ? "运行状态未知" : (svcExists ? "已安装(未运行)" : "检测到适配器");
 
             string detail = $"驱动文件：{t.driverFile}  |  服务：{t.svc}。";
-            if (!running)
+            if (!running && ctx.DriverInventoryAvailable)
                 detail += $" 如不再使用，卸载方法：{t.uninstall}。";
 
             items.Add(new NetworkHealthItem
@@ -790,8 +808,8 @@ public static class NetworkHealthService
         {
             if (string.IsNullOrWhiteSpace(vpn.Name)) continue;
 
-            bool connected = vpn.ConnectionStatus.Contains("Connected", StringComparison.OrdinalIgnoreCase)
-                          || vpn.ConnectionStatus.Contains("已连接", StringComparison.OrdinalIgnoreCase);
+            bool connected = vpn.ConnectionStatus.Equals("Connected", StringComparison.OrdinalIgnoreCase)
+                          || vpn.ConnectionStatus.Equals("已连接", StringComparison.Ordinal);
 
             items.Add(new NetworkHealthItem
             {
@@ -1106,8 +1124,8 @@ public static class NetworkHealthService
         try
         {
             string script = BuildSnapshotQueryScript(includeFull);
-            string output = runPowerShell(script, out _, out _, timeoutMs);
-            return ParseSnapshotQueryJson(output);
+            string output = runPowerShell(script, out _, out int exitCode, timeoutMs);
+            return exitCode == 0 ? ParseSnapshotQueryJson(output) : new SnapshotQueryContext();
         }
         catch
         {
@@ -1124,9 +1142,9 @@ public static class NetworkHealthService
         sb.Append("[PSCustomObject]@{ Name = \"$($_.Name)\"; Status = \"$($_.Status)\" } ");
         sb.Append("}) } catch { }; ");
 
-        sb.Append("$drivers = @(); ");
-        sb.Append("try { $drivers = @(Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue | ");
-        sb.Append("Where-Object { $_.State -eq 'Running' } | ForEach-Object { \"$($_.Name)\" }) } catch { }; ");
+        sb.Append("$drivers = $null; ");
+        sb.Append("try { $drivers = @(Get-CimInstance Win32_SystemDriver -ErrorAction Stop | ");
+        sb.Append("Where-Object { $_.State -eq 'Running' } | ForEach-Object { \"$($_.Name)\" }) } catch { $drivers = $null }; ");
 
         sb.Append("$nrptCount = 0; ");
         sb.Append("try { $m = Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Measure-Object; ");
@@ -1136,7 +1154,7 @@ public static class NetworkHealthService
         {
             sb.Append("[PSCustomObject]@{ ");
             sb.Append("Services = @($services); ");
-            sb.Append("LoadedDrivers = @($drivers); ");
+            sb.Append("LoadedDrivers = $drivers; ");
             sb.Append("NrptRuleCount = $nrptCount ");
             sb.Append("} | ConvertTo-Json -Depth 4 -Compress");
             return sb.ToString();
@@ -1157,7 +1175,7 @@ public static class NetworkHealthService
 
         sb.Append("[PSCustomObject]@{ ");
         sb.Append("Services = @($services); ");
-        sb.Append("LoadedDrivers = @($drivers); ");
+        sb.Append("LoadedDrivers = $drivers; ");
         sb.Append("Adapters = @($adapters); ");
         sb.Append("VpnConnections = @($vpns); ");
         sb.Append("FirewallProfiles = @($firewalls); ");
@@ -1190,6 +1208,8 @@ public static class NetworkHealthService
                 context.Services[name] = status;
             }
 
+            context.DriverInventoryAvailable = TryGetPropertyIgnoreCase(root, "LoadedDrivers", out var driverData)
+                && driverData.ValueKind is JsonValueKind.Array or JsonValueKind.String or JsonValueKind.Object;
             foreach (var item in EnumerateArrayOrSingle(root, "LoadedDrivers"))
             {
                 string name = item.ValueKind == JsonValueKind.Object
