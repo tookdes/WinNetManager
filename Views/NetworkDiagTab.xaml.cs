@@ -60,6 +60,7 @@ public partial class NetworkDiagTab : UserControl
         }
         catch (Exception ex)
         {
+            SetStatus("加载连接信息失败");
             CopyableMessageBox.Show($"加载连接信息失败：{ex.Message}", "错误", MessageBoxImage.Error);
         }
     }
@@ -76,9 +77,21 @@ public partial class NetworkDiagTab : UserControl
 
     private static (List<ListenerInfo> Listeners, List<TcpConnectionInfo> Connections) GetNetworkSnapshot()
     {
-        string output = ProcessRunner.RunPowerShell(BuildNetworkSnapshotScript(), out _, 20000);
+        // The previous three calls each had a 15 s budget. Keep their combined budget
+        // for the batch. RunPowerShell returns partial stdout even if it times out.
+        string output = ProcessRunner.RunPowerShell(BuildNetworkSnapshotScript(), out var error, out int exitCode, 45000);
+        EnsureSnapshotCompleted(exitCode, error);
         var processNames = GetProcessNameSnapshot();
         return ParseNetworkSnapshot(output, processNames);
+    }
+
+    internal static void EnsureSnapshotCompleted(int exitCode, string error)
+    {
+        if (exitCode == 0) return;
+        if (exitCode == -2) throw new TimeoutException("读取网络快照超时，本次结果不完整。");
+        throw new InvalidOperationException(string.IsNullOrWhiteSpace(error)
+            ? $"读取网络快照失败（退出码 {exitCode}）。"
+            : error.Trim());
     }
 
     internal static Dictionary<int, string> GetProcessNameSnapshot()

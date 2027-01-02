@@ -22,6 +22,17 @@ public class NetworkDiagTabTests
     }
 
     [Fact]
+    public void BatchExitStatus_RejectsPartialTimeoutOrFailureAndAllowsEmptySuccess()
+    {
+        Assert.Throws<TimeoutException>(() => NetworkDiagTab.EnsureSnapshotCompleted(-2, "timeout"));
+        Assert.Contains("not started", Assert.Throws<InvalidOperationException>(
+            () => NetworkDiagTab.EnsureSnapshotCompleted(-1, "not started")).Message);
+        Assert.Contains("7", Assert.Throws<InvalidOperationException>(
+            () => NetworkDiagTab.EnsureSnapshotCompleted(7, "")).Message);
+        NetworkDiagTab.EnsureSnapshotCompleted(0, "");
+    }
+
+    [Fact]
     public void ParseNetworkSnapshot_RoutesListenUdpAndEstablishedAndFormatsProcessNames()
     {
         string output = string.Join("\r\n", new[]
