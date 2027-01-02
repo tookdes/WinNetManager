@@ -8,6 +8,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.Win32;
 
@@ -32,23 +33,53 @@ public class NetworkHealthItem
 
 public static class NetworkHealthService
 {
+    internal const int FullSnapshotTimeoutMs = 20000;
+    internal const int DnsFailureSnapshotTimeoutMs = 15000;
+
+    internal sealed record VpnConnectionInfo(string Name, string SplitTunneling, string ConnectionStatus);
+
+    internal sealed record FirewallProfileInfo(string Name, bool Enabled);
+
+    internal sealed class SnapshotQueryContext
+    {
+        public Dictionary<string, string> Services { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> LoadedDrivers { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<string> AdapterNames { get; } = new();
+        public List<VpnConnectionInfo> VpnConnections { get; } = new();
+        public List<FirewallProfileInfo> FirewallProfiles { get; } = new();
+        public int NrptRuleCount { get; set; }
+
+        public bool ServiceExists(string serviceName)
+            => Services.ContainsKey(serviceName);
+
+        public bool ServiceRunning(string serviceName)
+            => Services.TryGetValue(serviceName, out var status)
+               && status.Equals("Running", StringComparison.OrdinalIgnoreCase);
+
+        public bool IsDriverLoaded(string serviceName)
+            => LoadedDrivers.Contains(serviceName);
+    }
+
+    private static string DefaultRunPowerShell(string script, out string error, out int exitCode, int timeoutMs)
+        => ProcessRunner.RunPowerShell(script, out error, out exitCode, timeoutMs);
+
     public static List<NetworkHealthItem> GetSnapshot()
+        => GetSnapshot(DefaultRunPowerShell);
+
+    internal static List<NetworkHealthItem> GetSnapshot(PowerShellRunner runPowerShell)
     {
         var items = new List<NetworkHealthItem>();
+        var ctx = QuerySnapshotContext(includeFull: true, FullSnapshotTimeoutMs, runPowerShell);
 
-        // 批量查询所有服务状态，避免后续每个服务单独启动 PowerShell
-        InitServiceCache();
-        InitDriverCache();
-
-        try { CollectDrivers(items); } catch { }
-        try { CollectTun(items); } catch { }
-        try { CollectWfpAndHook(items); } catch { }
-        try { CollectKnownInterceptors(items, dnsFailureContext: false); } catch { }
+        try { CollectDrivers(items, ctx); } catch { }
+        try { CollectTun(items, ctx); } catch { }
+        try { CollectWfpAndHook(items, ctx); } catch { }
+        try { CollectKnownInterceptors(items, ctx, dnsFailureContext: false); } catch { }
         try { CollectProxy(items); } catch { }
-        try { CollectVpn(items); } catch { }
-        try { CollectFirewall(items); } catch { }
-        try { CollectServices(items); } catch { }
-        try { CollectDns(items); } catch { }
+        try { CollectVpn(items, ctx); } catch { }
+        try { CollectFirewall(items, ctx); } catch { }
+        try { CollectServices(items, ctx); } catch { }
+        try { CollectDns(items, ctx); } catch { }
         try { CollectHosts(items); } catch { }
         try { CollectIpConfig(items); } catch { }
 
@@ -70,17 +101,18 @@ public static class NetworkHealthService
     /// 避免自动触发完整网络健康扫描带来的额外等待。
     /// </summary>
     public static List<NetworkHealthItem> GetDnsFailureSnapshot(string domain)
+        => GetDnsFailureSnapshot(domain, DefaultRunPowerShell);
+
+    internal static List<NetworkHealthItem> GetDnsFailureSnapshot(string domain, PowerShellRunner runPowerShell)
     {
         var items = new List<NetworkHealthItem>();
+        var ctx = QuerySnapshotContext(includeFull: false, DnsFailureSnapshotTimeoutMs, runPowerShell);
 
-        InitServiceCache();
-        InitDriverCache();
-
-        try { CollectKnownInterceptors(items, dnsFailureContext: true); } catch { }
+        try { CollectKnownInterceptors(items, ctx, dnsFailureContext: true); } catch { }
         try { CollectProxy(items); } catch { }
-        try { CollectDns(items); } catch { }
+        try { CollectDns(items, ctx); } catch { }
         try { CollectHosts(items); } catch { }
-        try { CheckService(items, "Dnscache", "DNS Client", "DNS 解析缓存服务。", warnWhenStopped: true); } catch { }
+        try { CheckService(items, ctx, "Dnscache", "DNS Client", "DNS 解析缓存服务。", warnWhenStopped: true); } catch { }
         try { CollectDnsTransport(items, domain); } catch { }
 
         var order = new Dictionary<string, int> { ["Danger"] = 0, ["Warn"] = 1, ["Info"] = 2, ["None"] = 3 };
@@ -92,9 +124,9 @@ public static class NetworkHealthService
 
     // ------------------------------ Collectors ------------------------------
 
-    private static void CollectDrivers(List<NetworkHealthItem> items)
+    private static void CollectDrivers(List<NetworkHealthItem> items, SnapshotQueryContext ctx)
     {
-        // WinDivert — 用 driverquery 确认驱动是否真正在内核中加载，避免 sc query 状态残留误报
+        // WinDivert — 用 Win32_SystemDriver 确认驱动是否真正在内核中加载，避免 sc query 状态残留误报
         string sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
         string? windivertFile = new[]
         {
@@ -103,7 +135,7 @@ public static class NetworkHealthService
             Path.Combine(sysDir, "drivers", "WinDivert.sys")
         }.FirstOrDefault(File.Exists);
 
-        bool driverLoaded = IsDriverLoaded("WinDivert");
+        bool driverLoaded = ctx.IsDriverLoaded("WinDivert");
 
         if (driverLoaded)
         {
@@ -130,7 +162,7 @@ public static class NetworkHealthService
                 Risk = "Info"
             });
         }
-        else if (ServiceExists("WinDivert") || ServiceExists("WinDivert14"))
+        else if (ctx.ServiceExists("WinDivert") || ctx.ServiceExists("WinDivert14"))
         {
             items.Add(new NetworkHealthItem
             {
@@ -158,7 +190,7 @@ public static class NetworkHealthService
         }
     }
 
-    private static void CollectTun(List<NetworkHealthItem> items)
+    private static void CollectTun(List<NetworkHealthItem> items, SnapshotQueryContext ctx)
     {
         // Well-known TUN adapters / services — 已安装未运行的给出残留位置
         var tunNames = new (string svc, string display, string driverFile, string uninstall)[]
@@ -173,18 +205,17 @@ public static class NetworkHealthService
             ("tapwindows", "TAP-Windows", "tapwindows.sys", "控制面板 → 程序 → 卸载 TAP-Windows"),
         };
 
-        // 只获取一次，避免每个 TUN 条目重复启动 PowerShell 进程
-        var adapterNames = GetAdapterNames();
+        var adapterNames = ctx.AdapterNames;
 
         foreach (var t in tunNames)
         {
-            bool svcExists = ServiceExists(t.svc);
+            bool svcExists = ctx.ServiceExists(t.svc);
             bool adapterFound = adapterNames.Any(n =>
                 n.Contains(t.display, StringComparison.OrdinalIgnoreCase) ||
                 n.Contains(t.svc, StringComparison.OrdinalIgnoreCase));
             if (!svcExists && !adapterFound) continue;
 
-            bool running = ServiceRunning(t.svc) || IsDriverLoaded(t.svc);
+            bool running = ctx.ServiceRunning(t.svc) || ctx.IsDriverLoaded(t.svc);
             string st = running ? "运行中" : (svcExists ? "已安装(未运行)" : "检测到适配器");
 
             string detail = $"驱动文件：{t.driverFile}  |  服务：{t.svc}。";
@@ -220,14 +251,14 @@ public static class NetworkHealthService
         }
     }
 
-    private static void CollectWfpAndHook(List<NetworkHealthItem> items)
+    private static void CollectWfpAndHook(List<NetworkHealthItem> items, SnapshotQueryContext ctx)
     {
         // WFP lightweight filters
         var wfpDrivers = new[] { "WfpLwf", "wfplwft", "NdisImPlatform", "VfpExt" };
         foreach (var d in wfpDrivers)
         {
-            if (!ServiceExists(d)) continue;
-            string st = ServiceRunning(d) ? "运行中" : "已安装(未运行)";
+            if (!ctx.ServiceExists(d)) continue;
+            string st = ctx.ServiceRunning(d) ? "运行中" : "已安装(未运行)";
             items.Add(new NetworkHealthItem
             {
                 Category = "WFP/NDIS 过滤",
@@ -242,8 +273,8 @@ public static class NetworkHealthService
         var knownWfp = new[] { "WdNisDrv", "MsSecFlt", "bndef", "bfs", "klflt", "kltdi", "klwfp", "klids" };
         foreach (var d in knownWfp)
         {
-            if (!ServiceExists(d)) continue;
-            string st = ServiceRunning(d) ? "运行中" : "已安装(未运行)";
+            if (!ctx.ServiceExists(d)) continue;
+            string st = ctx.ServiceRunning(d) ? "运行中" : "已安装(未运行)";
             items.Add(new NetworkHealthItem
             {
                 Category = "WFP/NDIS 过滤",
@@ -424,12 +455,12 @@ public static class NetworkHealthService
         }
     }
 
-    private static void CollectKnownInterceptors(List<NetworkHealthItem> items, bool dnsFailureContext)
+    private static void CollectKnownInterceptors(List<NetworkHealthItem> items, SnapshotQueryContext ctx, bool dnsFailureContext)
     {
         var running = GetRunningProcessNames();
 
         bool proxifierProcess = running.Contains("Proxifier") || running.Contains("Proxifier64");
-        bool proxifierDriver = IsDriverLoaded("ProxifierDrv");
+        bool proxifierDriver = ctx.IsDriverLoaded("ProxifierDrv");
         if (proxifierProcess || proxifierDriver)
         {
             string status = proxifierProcess && proxifierDriver
@@ -752,132 +783,75 @@ public static class NetworkHealthService
         return packet.ToArray();
     }
 
-    private static void CollectVpn(List<NetworkHealthItem> items)
+    private static void CollectVpn(List<NetworkHealthItem> items, SnapshotQueryContext ctx)
     {
         // Rasdial VPN connections
-        try
+        foreach (var vpn in ctx.VpnConnections)
         {
-            string output = ProcessRunner.RunPowerShell(
-                "Get-VpnConnection -ErrorAction SilentlyContinue | Select-Object Name, SplitTunneling, ConnectionStatus | ConvertTo-Csv -NoTypeInformation",
-                out _, 10000);
-            var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            if (lines.Length >= 2)
-            {
-                string[] headers = ParseCsvLine(lines[0]);
-                int idxName = Array.IndexOf(headers, "Name");
-                int idxSplit = Array.IndexOf(headers, "SplitTunneling");
-                int idxStatus = Array.IndexOf(headers, "ConnectionStatus");
+            if (string.IsNullOrWhiteSpace(vpn.Name)) continue;
 
-                for (int i = 1; i < lines.Length; i++)
-                {
-                    string[] values = ParseCsvLine(lines[i]);
-                    if (values.Length < 1) continue;
-                    string name = idxName >= 0 && idxName < values.Length ? values[idxName] : "";
-                    string split = idxSplit >= 0 && idxSplit < values.Length ? values[idxSplit] : "";
-                    string status = idxStatus >= 0 && idxStatus < values.Length ? values[idxStatus] : "";
-
-                    if (string.IsNullOrWhiteSpace(name)) continue;
-
-                    bool connected = status.Contains("Connected", StringComparison.OrdinalIgnoreCase)
-                                  || status.Contains("已连接", StringComparison.OrdinalIgnoreCase);
-
-                    items.Add(new NetworkHealthItem
-                    {
-                        Category = "VPN",
-                        Name = name,
-                        Status = connected ? "已连接" : "已配置(未连接)",
-                        Detail = $"SplitTunneling={split}",
-                        Risk = connected ? "Warn" : "Info"
-                    });
-                }
-            }
-        }
-        catch { }
-    }
-
-    private static void CollectFirewall(List<NetworkHealthItem> items)
-    {
-        // 用 Get-NetFirewallProfile 替代 netsh advfirewall，避免区域设置导致的输出格式差异
-        try
-        {
-            string output = ProcessRunner.RunPowerShell(
-                "Get-NetFirewallProfile -ErrorAction SilentlyContinue | " +
-                "Select-Object Name, Enabled | ConvertTo-Csv -NoTypeInformation",
-                out _, 8000);
-            var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            if (lines.Length < 2) return;
-
-            string[] headers = ParseCsvLine(lines[0]);
-            int idxName = Array.IndexOf(headers, "Name");
-            int idxEnabled = Array.IndexOf(headers, "Enabled");
-
-            var profiles = new List<(string name, bool enabled)>();
-            for (int i = 1; i < lines.Length; i++)
-            {
-                string[] values = ParseCsvLine(lines[i]);
-                if (values.Length < 2) continue;
-                string name = idxName >= 0 && idxName < values.Length ? values[idxName] : "";
-                string enabledStr = idxEnabled >= 0 && idxEnabled < values.Length ? values[idxEnabled] : "";
-                bool enabled = enabledStr.Equals("True", StringComparison.OrdinalIgnoreCase);
-                if (!string.IsNullOrWhiteSpace(name))
-                    profiles.Add((name, enabled));
-            }
-
-            if (profiles.Count == 0) return;
-
-            bool allOn = profiles.All(p => p.enabled);
-            bool anyOff = profiles.Any(p => !p.enabled);
-            string profileList = string.Join("、", profiles.Select(p => $"{p.name}({(p.enabled ? "开" : "关")})"));
+            bool connected = vpn.ConnectionStatus.Contains("Connected", StringComparison.OrdinalIgnoreCase)
+                          || vpn.ConnectionStatus.Contains("已连接", StringComparison.OrdinalIgnoreCase);
 
             items.Add(new NetworkHealthItem
             {
-                Category = "防火墙",
-                Name = "Windows Defender 防火墙",
-                Status = anyOff ? "部分配置文件已关闭" : "所有配置文件已启用",
-                Detail = profileList,
-                Risk = anyOff ? "Warn" : "None"
+                Category = "VPN",
+                Name = vpn.Name,
+                Status = connected ? "已连接" : "已配置(未连接)",
+                Detail = $"SplitTunneling={vpn.SplitTunneling}",
+                Risk = connected ? "Warn" : "Info"
             });
         }
-        catch { }
+    }
+
+    private static void CollectFirewall(List<NetworkHealthItem> items, SnapshotQueryContext ctx)
+    {
+        var profiles = ctx.FirewallProfiles;
+        if (profiles.Count == 0) return;
+
+        bool anyOff = profiles.Any(p => !p.Enabled);
+        string profileList = string.Join("、", profiles.Select(p => $"{p.Name}({(p.Enabled ? "开" : "关")})"));
+
+        items.Add(new NetworkHealthItem
+        {
+            Category = "防火墙",
+            Name = "Windows Defender 防火墙",
+            Status = anyOff ? "部分配置文件已关闭" : "所有配置文件已启用",
+            Detail = profileList,
+            Risk = anyOff ? "Warn" : "None"
+        });
     }
 
     // 网络适配器信息已在其他标签页展示，此处不再重复
 
-    private static void CollectServices(List<NetworkHealthItem> items)
+    private static void CollectServices(List<NetworkHealthItem> items, SnapshotQueryContext ctx)
     {
         // IP Helper - critical for IPv6/Teredo/ISATAP
-        CheckService(items, "iphlpsvc", "IP Helper", "提供 IPv6 转换技术（6to4, ISATAP, Teredo, IP-HTTPS）。停止将禁用这些功能。", warnWhenStopped: true);
+        CheckService(items, ctx, "iphlpsvc", "IP Helper", "提供 IPv6 转换技术（6to4, ISATAP, Teredo, IP-HTTPS）。停止将禁用这些功能。", warnWhenStopped: true);
         // DNS Client
-        CheckService(items, "Dnscache", "DNS Client", "DNS 解析缓存服务。", warnWhenStopped: true);
+        CheckService(items, ctx, "Dnscache", "DNS Client", "DNS 解析缓存服务。", warnWhenStopped: true);
         // DHCP Client
-        CheckService(items, "Dhcp", "DHCP Client", "DHCP 客户端，自动获取 IP 地址。", warnWhenStopped: true);
+        CheckService(items, ctx, "Dhcp", "DHCP Client", "DHCP 客户端，自动获取 IP 地址。", warnWhenStopped: true);
         // SSDP Discovery (UPnP)
-        CheckService(items, "SSDPSRV", "SSDP Discovery", "UPnP 设备发现。");
+        CheckService(items, ctx, "SSDPSRV", "SSDP Discovery", "UPnP 设备发现。");
         // Function Discovery Resource Publication
-        CheckService(items, "FDResPub", "Function Discovery", "网络设备发现和发布。");
+        CheckService(items, ctx, "FDResPub", "Function Discovery", "网络设备发现和发布。");
     }
 
-    private static void CollectDns(List<NetworkHealthItem> items)
+    private static void CollectDns(List<NetworkHealthItem> items, SnapshotQueryContext ctx)
     {
         // NRPT rules
-        try
+        if (ctx.NrptRuleCount > 0)
         {
-            string output = ProcessRunner.RunPowerShell(
-                "Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Measure-Object | Select-Object -ExpandProperty Count",
-                out _, 10000);
-            if (int.TryParse(output.Trim(), out int count) && count > 0)
+            items.Add(new NetworkHealthItem
             {
-                items.Add(new NetworkHealthItem
-                {
-                    Category = "DNS",
-                    Name = "NRPT 规则",
-                    Status = $"{count} 条",
-                    Detail = "名称解析策略表规则可能导致特定域名解析到非预期的 DNS 服务器。",
-                    Risk = "Info"
-                });
-            }
+                Category = "DNS",
+                Name = "NRPT 规则",
+                Status = $"{ctx.NrptRuleCount} 条",
+                Detail = "名称解析策略表规则可能导致特定域名解析到非预期的 DNS 服务器。",
+                Risk = "Info"
+            });
         }
-        catch { }
 
         // DNS suffix search list
         try
@@ -1112,10 +1086,10 @@ public static class NetworkHealthService
 
     // ------------------------------ Helpers ------------------------------
 
-    private static void CheckService(List<NetworkHealthItem> items, string serviceName, string displayName, string description, bool warnWhenStopped = false)
+    private static void CheckService(List<NetworkHealthItem> items, SnapshotQueryContext ctx, string serviceName, string displayName, string description, bool warnWhenStopped = false)
     {
-        if (!ServiceExists(serviceName)) return;
-        bool running = ServiceRunning(serviceName);
+        if (!ctx.ServiceExists(serviceName)) return;
+        bool running = ctx.ServiceRunning(serviceName);
         string st = running ? "运行中" : "已停止";
         items.Add(new NetworkHealthItem
         {
@@ -1127,88 +1101,221 @@ public static class NetworkHealthService
         });
     }
 
-    // 服务状态缓存 — GetSnapshot 开始时批量查询一次，避免每个服务单独启动 PowerShell
-    private static Dictionary<string, string> _serviceCache = new(StringComparer.OrdinalIgnoreCase);
-
-    private static void InitServiceCache()
+    private static SnapshotQueryContext QuerySnapshotContext(bool includeFull, int timeoutMs, PowerShellRunner runPowerShell)
     {
-        _serviceCache.Clear();
         try
         {
-            string output = ProcessRunner.RunPowerShell(
-                "Get-Service | Select-Object Name, Status | ConvertTo-Csv -NoTypeInformation",
-                out _, 15000);
-            var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            for (int i = 1; i < lines.Length; i++)
-            {
-                var parts = CsvParser.ParseLine(lines[i]);
-                if (parts.Length >= 2)
-                    _serviceCache[parts[0].Trim()] = parts[1].Trim();
-            }
+            string script = BuildSnapshotQueryScript(includeFull);
+            string output = runPowerShell(script, out _, out _, timeoutMs);
+            return ParseSnapshotQueryJson(output);
         }
-        catch { }
+        catch
+        {
+            return new SnapshotQueryContext();
+        }
     }
 
-    /// <summary>
-    /// 精确检查服务是否存在 — 从批量缓存查询，避免单独启动 PowerShell。
-    /// </summary>
-    private static bool ServiceExists(string serviceName)
-        => _serviceCache.ContainsKey(serviceName);
-
-    // 驱动加载状态缓存 — Win32_SystemDriver 能直接给出驱动服务名与运行状态。
-    // driverquery 不支持 /SVC（/SVC 是 tasklist 参数），因此不要依赖本地化文本列去猜状态。
-    private static HashSet<string> _loadedDrivers = new(StringComparer.OrdinalIgnoreCase);
-
-    private static void InitDriverCache()
+    internal static string BuildSnapshotQueryScript(bool includeFull)
     {
-        _loadedDrivers.Clear();
+        var sb = new StringBuilder();
+
+        sb.Append("$services = @(); ");
+        sb.Append("try { $services = @(Get-Service -ErrorAction SilentlyContinue | ForEach-Object { ");
+        sb.Append("[PSCustomObject]@{ Name = \"$($_.Name)\"; Status = \"$($_.Status)\" } ");
+        sb.Append("}) } catch { }; ");
+
+        sb.Append("$drivers = @(); ");
+        sb.Append("try { $drivers = @(Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue | ");
+        sb.Append("Where-Object { $_.State -eq 'Running' } | ForEach-Object { \"$($_.Name)\" }) } catch { }; ");
+
+        sb.Append("$nrptCount = 0; ");
+        sb.Append("try { $m = Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Measure-Object; ");
+        sb.Append("if ($null -ne $m) { $nrptCount = [int]$m.Count } } catch { }; ");
+
+        if (!includeFull)
+        {
+            sb.Append("[PSCustomObject]@{ ");
+            sb.Append("Services = @($services); ");
+            sb.Append("LoadedDrivers = @($drivers); ");
+            sb.Append("NrptRuleCount = $nrptCount ");
+            sb.Append("} | ConvertTo-Json -Depth 4 -Compress");
+            return sb.ToString();
+        }
+
+        sb.Append("$adapters = @(); ");
+        sb.Append("try { $adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.Name)\" }) } catch { }; ");
+
+        sb.Append("$vpns = @(); ");
+        sb.Append("try { $vpns = @(Get-VpnConnection -ErrorAction SilentlyContinue | ForEach-Object { ");
+        sb.Append("[PSCustomObject]@{ Name = \"$($_.Name)\"; SplitTunneling = \"$($_.SplitTunneling)\"; ConnectionStatus = \"$($_.ConnectionStatus)\" } ");
+        sb.Append("}) } catch { }; ");
+
+        sb.Append("$firewalls = @(); ");
+        sb.Append("try { $firewalls = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | ForEach-Object { ");
+        sb.Append("[PSCustomObject]@{ Name = \"$($_.Name)\"; Enabled = \"$($_.Enabled)\" } ");
+        sb.Append("}) } catch { }; ");
+
+        sb.Append("[PSCustomObject]@{ ");
+        sb.Append("Services = @($services); ");
+        sb.Append("LoadedDrivers = @($drivers); ");
+        sb.Append("Adapters = @($adapters); ");
+        sb.Append("VpnConnections = @($vpns); ");
+        sb.Append("FirewallProfiles = @($firewalls); ");
+        sb.Append("NrptRuleCount = $nrptCount ");
+        sb.Append("} | ConvertTo-Json -Depth 4 -Compress");
+
+        return sb.ToString();
+    }
+
+    internal static SnapshotQueryContext ParseSnapshotQueryJson(string? output)
+    {
+        var context = new SnapshotQueryContext();
+        if (string.IsNullOrWhiteSpace(output))
+            return context;
+
+        string trimmed = output.Trim();
         try
         {
-            string output = ProcessRunner.RunPowerShell(
-                "Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue | " +
-                "Where-Object { $_.State -eq 'Running' } | " +
-                "Select-Object Name | ConvertTo-Csv -NoTypeInformation",
-                out _, 10000);
+            using var doc = JsonDocument.Parse(trimmed);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return context;
 
-            var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            for (int i = 1; i < lines.Length; i++)
+            foreach (var item in EnumerateArrayOrSingle(root, "Services"))
             {
-                var parts = CsvParser.ParseLine(lines[i]);
-                if (parts.Length > 0 && !string.IsNullOrWhiteSpace(parts[0]))
-                    _loadedDrivers.Add(parts[0].Trim());
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                string name = GetStringProperty(item, "Name").Trim();
+                if (string.IsNullOrEmpty(name)) continue;
+                string status = GetStringProperty(item, "Status").Trim();
+                context.Services[name] = status;
+            }
+
+            foreach (var item in EnumerateArrayOrSingle(root, "LoadedDrivers"))
+            {
+                string name = item.ValueKind == JsonValueKind.Object
+                    ? GetStringProperty(item, "Name").Trim()
+                    : ElementToString(item).Trim();
+                if (!string.IsNullOrEmpty(name))
+                    context.LoadedDrivers.Add(name);
+            }
+
+            foreach (var item in EnumerateArrayOrSingle(root, "Adapters"))
+            {
+                string name = item.ValueKind == JsonValueKind.Object
+                    ? GetStringProperty(item, "Name").Trim()
+                    : ElementToString(item).Trim();
+                if (!string.IsNullOrEmpty(name))
+                    context.AdapterNames.Add(name);
+            }
+
+            foreach (var item in EnumerateArrayOrSingle(root, "VpnConnections"))
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                string name = GetStringProperty(item, "Name").Trim();
+                if (string.IsNullOrEmpty(name)) continue;
+                string split = GetStringProperty(item, "SplitTunneling").Trim();
+                string status = GetStringProperty(item, "ConnectionStatus").Trim();
+                context.VpnConnections.Add(new VpnConnectionInfo(name, split, status));
+            }
+
+            foreach (var item in EnumerateArrayOrSingle(root, "FirewallProfiles"))
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                string name = GetStringProperty(item, "Name").Trim();
+                if (string.IsNullOrEmpty(name)) continue;
+                bool enabled = TryGetPropertyIgnoreCase(item, "Enabled", out var enabledEl)
+                    && ParseFirewallEnabled(enabledEl);
+                context.FirewallProfiles.Add(new FirewallProfileInfo(name, enabled));
+            }
+
+            if (TryGetPropertyIgnoreCase(root, "NrptRuleCount", out var nrptEl))
+            {
+                int count = ParseIntElement(nrptEl);
+                if (count > 0)
+                    context.NrptRuleCount = count;
             }
         }
-        catch { }
-    }
-
-    private static bool ServiceRunning(string serviceName)
-        => _serviceCache.TryGetValue(serviceName, out var status)
-           && status.Equals("Running", StringComparison.OrdinalIgnoreCase);
-
-    private static List<string> GetAdapterNames()
-    {
-        var names = new List<string>();
-        try
+        catch (JsonException)
         {
-            string output = ProcessRunner.RunPowerShell(
-                "Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name",
-                out _, 8000);
-            foreach (var line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                var t = line.Trim();
-                if (!string.IsNullOrEmpty(t)) names.Add(t);
-            }
+            return new SnapshotQueryContext();
         }
-        catch { }
-        return names;
+
+        return context;
     }
 
-    /// <summary>
-    /// 通过 Win32_SystemDriver 的 Running 状态确认驱动是否已加载（从缓存查询）。
-    /// 使用驱动服务名精确匹配，避免显示名/文件名子串造成误报。
-    /// </summary>
-    private static bool IsDriverLoaded(string serviceName)
-        => _loadedDrivers.Contains(serviceName);
+    private static IEnumerable<JsonElement> EnumerateArrayOrSingle(JsonElement parent, string propertyName)
+    {
+        if (!TryGetPropertyIgnoreCase(parent, propertyName, out var prop))
+            yield break;
 
-    private static string[] ParseCsvLine(string line) => CsvParser.ParseLine(line);
+        if (prop.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in prop.EnumerateArray())
+                yield return item;
+        }
+        else if (prop.ValueKind == JsonValueKind.Object || prop.ValueKind == JsonValueKind.String)
+        {
+            yield return prop;
+        }
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string propertyName, out JsonElement value)
+    {
+        if (element.TryGetProperty(propertyName, out value))
+            return true;
+
+        foreach (var prop in element.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static string GetStringProperty(JsonElement element, string propertyName)
+    {
+        if (!TryGetPropertyIgnoreCase(element, propertyName, out var prop))
+            return "";
+
+        return ElementToString(prop);
+    }
+
+    private static string ElementToString(JsonElement prop)
+    {
+        return prop.ValueKind switch
+        {
+            JsonValueKind.String => prop.GetString() ?? "",
+            JsonValueKind.Number => prop.GetRawText(),
+            JsonValueKind.True => "True",
+            JsonValueKind.False => "False",
+            _ => ""
+        };
+    }
+
+    private static bool ParseFirewallEnabled(JsonElement prop)
+    {
+        return prop.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => prop.TryGetInt32(out int num) && num == 1,
+            JsonValueKind.String => string.Equals(prop.GetString()?.Trim(), "True", StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+    }
+
+    private static int ParseIntElement(JsonElement prop)
+    {
+        return prop.ValueKind switch
+        {
+            JsonValueKind.Number => prop.TryGetInt32(out int n) ? n : 0,
+            JsonValueKind.String => int.TryParse(prop.GetString()?.Trim(), out int n) ? n : 0,
+            _ => 0
+        };
+    }
 }
