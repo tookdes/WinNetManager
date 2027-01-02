@@ -36,12 +36,15 @@ public partial class NetworkDiagTab : UserControl
         Loaded += async (_, _) => await RefreshAllAsync();
     }
 
+    internal const string TcpSectionMarker = "===TCP===";
+    internal const string UdpSectionMarker = "===UDP===";
+
     private async Task RefreshAllAsync()
     {
         try
         {
             SetStatus("正在加载连接信息...");
-            var (listeners, conns) = await Task.Run(() => (GetListeners(), GetEstablishedConnections()));
+            var (listeners, conns) = await Task.Run(GetNetworkSnapshot);
 
             _listeners.Clear();
             foreach (var l in listeners)
@@ -61,73 +64,103 @@ public partial class NetworkDiagTab : UserControl
         }
     }
 
-    private static List<ListenerInfo> GetListeners()
+    internal static string BuildNetworkSnapshotScript() =>
+        $"Write-Output '{TcpSectionMarker}'; " +
+        "Get-NetTCPConnection -State Listen,Established -ErrorAction SilentlyContinue | " +
+        "Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess | " +
+        "ConvertTo-Csv -NoTypeInformation; " +
+        $"Write-Output '{UdpSectionMarker}'; " +
+        "Get-NetUDPEndpoint -ErrorAction SilentlyContinue | " +
+        "Select-Object LocalAddress, LocalPort, OwningProcess | " +
+        "ConvertTo-Csv -NoTypeInformation";
+
+    private static (List<ListenerInfo> Listeners, List<TcpConnectionInfo> Connections) GetNetworkSnapshot()
     {
-        var result = new List<ListenerInfo>();
+        string output = ProcessRunner.RunPowerShell(BuildNetworkSnapshotScript(), out _, 20000);
+        var processNames = GetProcessNameSnapshot();
+        return ParseNetworkSnapshot(output, processNames);
+    }
 
-        // TCP Listen
-        string error;
-        string tcpOut = ProcessRunner.RunPowerShell(
-            "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | " +
-            "Select-Object LocalAddress, LocalPort, OwningProcess | " +
-            "ConvertTo-Csv -NoTypeInformation",
-            out error, 15000);
-        AppendListeners(result, tcpOut, "TCP");
+    internal static Dictionary<int, string> GetProcessNameSnapshot()
+    {
+        var names = new Dictionary<int, string>();
+        Process[] processes;
+        try
+        {
+            processes = Process.GetProcesses();
+        }
+        catch
+        {
+            return names;
+        }
 
-        // UDP endpoints
-        string udpOut = ProcessRunner.RunPowerShell(
-            "Get-NetUDPEndpoint -ErrorAction SilentlyContinue | " +
-            "Select-Object LocalAddress, LocalPort, OwningProcess | " +
-            "ConvertTo-Csv -NoTypeInformation",
-            out error, 15000);
-        AppendListeners(result, udpOut, "UDP");
+        foreach (var process in processes)
+        {
+            try
+            {
+                if (process.Id > 0 && !string.IsNullOrWhiteSpace(process.ProcessName))
+                    names[process.Id] = process.ProcessName;
+            }
+            catch { }
+            finally
+            {
+                process.Dispose();
+            }
+        }
 
-        return result
+        return names;
+    }
+
+    internal static (List<ListenerInfo> Listeners, List<TcpConnectionInfo> Connections) ParseNetworkSnapshot(
+        string output,
+        IReadOnlyDictionary<int, string>? processNames)
+    {
+        var listeners = new List<ListenerInfo>();
+        var connections = new List<TcpConnectionInfo>();
+
+        if (string.IsNullOrWhiteSpace(output))
+            return (listeners, connections);
+
+        var tcpLines = new List<string>();
+        var udpLines = new List<string>();
+        List<string>? currentSection = null;
+
+        foreach (string line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string trimmed = line.Trim();
+            if (trimmed == TcpSectionMarker)
+            {
+                currentSection = tcpLines;
+                continue;
+            }
+
+            if (trimmed == UdpSectionMarker)
+            {
+                currentSection = udpLines;
+                continue;
+            }
+
+            currentSection?.Add(line);
+        }
+
+        ParseTcpSection(tcpLines, listeners, connections, processNames);
+        ParseUdpSection(udpLines, listeners, processNames);
+
+        var sortedListeners = listeners
             .OrderBy(l => int.TryParse(l.LocalPort, out int p) ? p : 0)
             .ThenBy(l => l.Protocol)
             .ToList();
+
+        return (sortedListeners, connections);
     }
 
-    private static void AppendListeners(List<ListenerInfo> result, string csv, string protocol)
+    private static void ParseTcpSection(
+        List<string> lines,
+        List<ListenerInfo> listeners,
+        List<TcpConnectionInfo> connections,
+        IReadOnlyDictionary<int, string>? processNames)
     {
-        var lines = csv.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        if (lines.Length < 2) return;
-
-        string[] headers = CsvParser.ParseLine(lines[0]);
-        int idxLocalAddr = Array.IndexOf(headers, "LocalAddress");
-        int idxLocalPort = Array.IndexOf(headers, "LocalPort");
-        int idxPid = Array.IndexOf(headers, "OwningProcess");
-
-        for (int i = 1; i < lines.Length; i++)
-        {
-            string[] values = CsvParser.ParseLine(lines[i]);
-            if (values.Length < 2) continue;
-
-            string pid = idxPid >= 0 && idxPid < values.Length ? values[idxPid] : "";
-            string procName = GetProcessName(pid);
-
-            result.Add(new ListenerInfo
-            {
-                Protocol = protocol,
-                LocalAddress = idxLocalAddr >= 0 && idxLocalAddr < values.Length ? values[idxLocalAddr] : "",
-                LocalPort = idxLocalPort >= 0 && idxLocalPort < values.Length ? values[idxLocalPort] : "",
-                OwningProcess = string.IsNullOrEmpty(procName) ? $"PID {pid}" : $"{procName} ({pid})",
-            });
-        }
-    }
-
-    private static List<TcpConnectionInfo> GetEstablishedConnections()
-    {
-        var result = new List<TcpConnectionInfo>();
-        string error;
-        string output = ProcessRunner.RunPowerShell(
-            "Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | " +
-            "Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess | " +
-            "ConvertTo-Csv -NoTypeInformation",
-            out error, 15000);
-
-        var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        if (lines.Length < 2) return result;
+        if (lines.Count < 2) return;
 
         string[] headers = CsvParser.ParseLine(lines[0]);
         int idxLocalAddr = Array.IndexOf(headers, "LocalAddress");
@@ -137,39 +170,84 @@ public partial class NetworkDiagTab : UserControl
         int idxState = Array.IndexOf(headers, "State");
         int idxPid = Array.IndexOf(headers, "OwningProcess");
 
-        for (int i = 1; i < lines.Length; i++)
+        for (int i = 1; i < lines.Count; i++)
         {
             string[] values = CsvParser.ParseLine(lines[i]);
-            if (values.Length < 3) continue;
+            if (values.Length < 2) continue;
 
-            string pid = idxPid >= 0 && idxPid < values.Length ? values[idxPid] : "";
-            string procName = GetProcessName(pid);
+            string state = GetCsvField(values, idxState);
+            string pid = GetCsvField(values, idxPid);
 
-            result.Add(new TcpConnectionInfo
+            if (string.Equals(state, "Listen", StringComparison.OrdinalIgnoreCase))
             {
-                LocalAddress = idxLocalAddr >= 0 && idxLocalAddr < values.Length ? values[idxLocalAddr] : "",
-                LocalPort = idxLocalPort >= 0 && idxLocalPort < values.Length ? values[idxLocalPort] : "",
-                RemoteAddress = idxRemoteAddr >= 0 && idxRemoteAddr < values.Length ? values[idxRemoteAddr] : "",
-                RemotePort = idxRemotePort >= 0 && idxRemotePort < values.Length ? values[idxRemotePort] : "",
-                State = idxState >= 0 && idxState < values.Length ? values[idxState] : "",
-                OwningProcess = string.IsNullOrEmpty(procName) ? $"PID {pid}" : $"{procName} ({pid})",
-            });
-        }
+                listeners.Add(new ListenerInfo
+                {
+                    Protocol = "TCP",
+                    LocalAddress = GetCsvField(values, idxLocalAddr),
+                    LocalPort = GetCsvField(values, idxLocalPort),
+                    OwningProcess = FormatOwningProcess(pid, processNames),
+                });
+            }
+            else if (string.Equals(state, "Established", StringComparison.OrdinalIgnoreCase))
+            {
+                if (values.Length < 3) continue;
 
-        return result;
+                connections.Add(new TcpConnectionInfo
+                {
+                    LocalAddress = GetCsvField(values, idxLocalAddr),
+                    LocalPort = GetCsvField(values, idxLocalPort),
+                    RemoteAddress = GetCsvField(values, idxRemoteAddr),
+                    RemotePort = GetCsvField(values, idxRemotePort),
+                    State = state,
+                    OwningProcess = FormatOwningProcess(pid, processNames),
+                });
+            }
+        }
     }
 
-    private static string GetProcessName(string pid)
+    private static void ParseUdpSection(
+        List<string> lines,
+        List<ListenerInfo> listeners,
+        IReadOnlyDictionary<int, string>? processNames)
     {
-        if (!int.TryParse(pid, out int id) || id <= 0) return "";
-        try
+        if (lines.Count < 2) return;
+
+        string[] headers = CsvParser.ParseLine(lines[0]);
+        int idxLocalAddr = Array.IndexOf(headers, "LocalAddress");
+        int idxLocalPort = Array.IndexOf(headers, "LocalPort");
+        int idxPid = Array.IndexOf(headers, "OwningProcess");
+
+        for (int i = 1; i < lines.Count; i++)
         {
-            return Process.GetProcessById(id).ProcessName;
+            string[] values = CsvParser.ParseLine(lines[i]);
+            if (values.Length < 2) continue;
+
+            string pid = GetCsvField(values, idxPid);
+            listeners.Add(new ListenerInfo
+            {
+                Protocol = "UDP",
+                LocalAddress = GetCsvField(values, idxLocalAddr),
+                LocalPort = GetCsvField(values, idxLocalPort),
+                OwningProcess = FormatOwningProcess(pid, processNames),
+            });
         }
-        catch
+    }
+
+    private static string GetCsvField(string[] values, int index) =>
+        index >= 0 && index < values.Length ? values[index] : "";
+
+    internal static string FormatOwningProcess(string pid, IReadOnlyDictionary<int, string>? processNames)
+    {
+        if (int.TryParse(pid, out int id) &&
+            id > 0 &&
+            processNames != null &&
+            processNames.TryGetValue(id, out string? procName) &&
+            !string.IsNullOrEmpty(procName))
         {
-            return "";
+            return $"{procName} ({pid})";
         }
+
+        return $"PID {pid}";
     }
 
     private async void BtnRefresh_Click(object sender, RoutedEventArgs e) => await RefreshAllAsync();
